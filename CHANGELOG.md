@@ -7,6 +7,10 @@ and this project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [2.0.20] - 2026-11-30
+
+- fix(subagents): keep background task reports where the task ended (#111)
+
 ## [2.0.19] - 2026-11-28
 
 ### Fixed
