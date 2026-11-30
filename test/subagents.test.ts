@@ -24,6 +24,7 @@ import {
   findTaskBySession,
   JsonlTail,
   stripTaskSuffix,
+  taskCompletions,
   updateTaskParts,
 } from "../src/subagents.js";
 import type { OCEvent, OCMessageWithParts, OCToolPart } from "../src/types.js";
@@ -950,44 +951,102 @@ test("a finished background task reports its end state once, even to a translato
 // orders the transcript by `created` (events.ts `session.synthetic`, message-ordering.ts; OpenChamber 2.7.3). The
 // translator forgets a session's cards when its turn ends, and a history reload re-emits every old card. A restored
 // card is settled from OmO's task record (`terminal_at`, senpi-task/tasks/<id>.json) each time it is loaded.
+const backgroundCard = (id: string, start: number): OCToolPart => ({
+  id: `prt_task_${id}_0`,
+  sessionID: "ses_parent",
+  messageID: "msg_parent",
+  type: "tool",
+  tool: "task",
+  callID: id,
+  state: {
+    status: "running",
+    input: { description: "Review", prompt: "go", subagent_type: "explore", background: true },
+    title: "Review",
+    metadata: { sessionID: `ses_${id}`, task: { status: "running" } },
+    time: { start },
+  },
+});
+const settleCard = (part: OCToolPart, now: number, details: Record<string, unknown>) =>
+  updateTaskParts([part], { details, content: [{ type: "text", text: "ok" }] }, true, now);
+const cardTime = (part: OCToolPart) => (part.state.status === "pending" ? undefined : part.state.time);
+const reportsOf = (translator: V2EventTranslator, events: OCEvent[]) =>
+  events
+    .flatMap((event) => translator.translate("/w", event))
+    .filter((frame) => frame.type === "session.synthetic")
+    .map((frame) => ({
+      id: frame.id,
+      created: frame.created,
+      state: (frame.data.metadata as { state: string }).state,
+    }));
+const cardUpdate = (part: OCToolPart) =>
+  ({ type: "message.part.updated", properties: { part: structuredClone(part) } }) satisfies OCEvent;
+const parentIdle = { type: "session.idle", properties: { sessionID: "ses_parent" } } satisfies OCEvent;
+
 test("a re-sent report keeps the task's end time and identity instead of joining the end of the chat", () => {
-  const ended = 1_700_000_000_000;
-  const settle = (part: OCToolPart, now: number, details: Record<string, unknown>) =>
-    updateTaskParts([part], { details, content: [{ type: "text", text: "ok" }] }, true, now);
-  const part: OCToolPart = {
-    id: "prt_task_old_0",
-    sessionID: "ses_parent",
-    messageID: "msg_parent",
-    type: "tool",
-    tool: "task",
-    callID: "old",
-    state: {
-      status: "running",
-      input: { description: "Review", prompt: "go", subagent_type: "explore", background: true },
-      title: "Review",
-      metadata: { sessionID: "ses_child", task: { status: "running" } },
-      time: { start: ended - 60_000 },
-    },
-  };
-  settle(part, ended + 86_400_000, { status: "completed", terminal_at: new Date(ended).toISOString() });
-  assert.deepEqual(part.state.status !== "pending" && part.state.time, { start: ended - 60_000, end: ended });
-  settle(part, ended + 2 * 86_400_000, { status: "completed" });
-  assert.deepEqual(part.state.status !== "pending" && part.state.time, { start: ended - 60_000, end: ended });
-  const translator = new V2EventTranslator();
-  const update = { type: "message.part.updated", properties: { part } } as OCEvent;
-  const idle = { type: "session.idle", properties: { sessionID: "ses_parent" } } as OCEvent;
-  const reports = [
-    ...translator.translate("/w", update),
-    ...translator.translate("/w", idle),
-    ...translator.translate("/w", update),
-  ].filter((frame) => frame.type === "session.synthetic");
-  assert.equal(reports.length, 2, "the turn's end drops the translator's record of the report");
+  const part = backgroundCard("old", 100);
+  settleCard(part, 9_000, { status: "completed", terminal_at: new Date(200).toISOString() });
+  assert.deepEqual(cardTime(part), { start: 100, end: 200 });
+  const other = backgroundCard("other", 100);
+  settleCard(other, 300, { status: "completed" });
+  const reports = reportsOf(new V2EventTranslator(), [
+    cardUpdate(part),
+    cardUpdate(part),
+    parentIdle,
+    cardUpdate(part),
+    cardUpdate(other),
+  ]);
   assert.deepEqual(
-    reports.map((frame) => ({ id: frame.id, created: frame.created })),
+    reports.map(({ created }) => created),
+    [200, 200, 300],
+    "an identical re-send is suppressed until the turn ends",
+  );
+  assert.equal(reports[0]?.id, reports[1]?.id);
+  assert.notEqual(reports[0]?.id, reports[2]?.id);
+});
+
+test("a card settled again without a native end keeps its first end", () => {
+  const part = backgroundCard("plain", 100);
+  settleCard(part, 200, { status: "completed" });
+  settleCard(part, 400, { status: "completed" });
+  assert.deepEqual(cardTime(part), { start: 100, end: 200 });
+});
+
+test("a revived task reports its new end, not the previous run's", () => {
+  const part = backgroundCard("revived", 100);
+  const translator = new V2EventTranslator();
+  settleCard(part, 9_000, { status: "error", terminal_at: new Date(200).toISOString() });
+  const failed = reportsOf(translator, [cardUpdate(part)]);
+  // OmO drops `terminal_at` on revival; its snapshots and completions do not carry one (omo-task.js).
+  updateTaskParts([part], { details: { status: "running" } }, false, 300);
+  settleCard(part, 400, { status: "completed" });
+  assert.deepEqual(cardTime(part), { start: 100, end: 400 });
+  const completed = reportsOf(translator, [cardUpdate(part)]);
+  assert.deepEqual(
+    [...failed, ...completed].map(({ created, state }) => ({ created, state })),
     [
-      { id: "evt_subagent_prt_task_old_0", created: ended },
-      { id: "evt_subagent_prt_task_old_0", created: ended },
+      { created: 200, state: "error" },
+      { created: 400, state: "completed" },
     ],
+  );
+  assert.equal(failed[0]?.id, completed[0]?.id);
+});
+
+test("a task whose native end precedes the adapter's view of its start does not end before it starts", () => {
+  const part = backgroundCard("fast", 230);
+  settleCard(part, 240, { status: "completed", terminal_at: new Date(220).toISOString() });
+  assert.deepEqual(cardTime(part), { start: 220, end: 220 });
+});
+
+// A wake sent with a ticket wraps its completions as `{producerDetails, ticketId}` (OmO core/agent-session.js;
+// recorded in a real session's `omo-senpi:wake` entry, 2026-11-27).
+test("completions are read from a ticketed wake", () => {
+  const completion = { task_id: "st_ticketed", status: "error", duration_ms: 60_896 };
+  assert.deepEqual(
+    taskCompletions({
+      producerDetails: [{ customType: "senpi-task.completion", details: [completion] }],
+      ticketId: "ticket",
+    }),
+    [completion],
   );
 });
 

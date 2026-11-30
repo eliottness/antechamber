@@ -506,8 +506,8 @@ interface ToolState {
   raw: string;
   /** Metadata last sent on `session.tool.progress`, as JSON. */
   metadata: string;
-  /** A background task's `session.synthetic` report went out. */
-  reported?: boolean;
+  /** The background task's `session.synthetic` report last sent (its data and end time), as JSON. */
+  reported?: string;
 }
 
 interface SessionState {
@@ -958,15 +958,20 @@ export class V2EventTranslator {
       }
       return frames;
     }
-    // Every terminal background task reports once, even one settled before a restart: OpenChamber 2.x drops the
-    // report of a call whose row it already shows finished. A history reload re-emits every old card once this
-    // state is gone (it ends with the turn), and OpenChamber 2.x makes the report a message placed by `created`
-    // under an id taken from the envelope (events.ts `session.synthetic`). So the report keeps the task's end time
-    // and an id of its own call: sent again, it replaces itself where the task ended, not in a new row at the end.
+    // Every terminal background task reports, even one settled before a restart, and again when its outcome changes
+    // (a revived task ends anew): OpenChamber 2.x drops the report of a call whose row it already shows finished,
+    // and finishes the row from the last report it holds (subagent-run.ts `findSubagentRun`). A history reload
+    // re-emits every old card once this state is gone (it ends with the turn), and OpenChamber 2.x makes the report
+    // a message placed by `created` under an id taken from the envelope (events.ts `session.synthetic`). So the
+    // report keeps the task's end time and an id of its own call: sent again, it replaces itself where the task
+    // ended, not in a new row at the end.
     const report = subagentReport(part);
-    if (report !== undefined && !ts.reported && state.status !== "running") {
-      ts.reported = true;
-      frames.push(this.frame(directory, "session.synthetic", report, state.time.end, `evt_subagent_${part.id}`));
+    if (report !== undefined && state.status !== "running") {
+      const reported = safeJson([report, state.time.end]);
+      if (reported !== ts.reported) {
+        ts.reported = reported;
+        frames.push(this.frame(directory, "session.synthetic", report, state.time.end, `evt_subagent_${part.id}`));
+      }
     }
     const background = backgroundShell(part);
     if (background !== undefined) {
