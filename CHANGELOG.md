@@ -9,6 +9,10 @@ and this project uses [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- Finished background agent tasks no longer pile up as Agent Task rows at the end of the chat in OpenChamber
+  2.x. Each time the conversation was reloaded (after a compaction, a `!` command or a slash command), every earlier
+  background task was reported again as a new row stamped with the reload time. Its report now keeps the time the task
+  ended and one identity, so it stays where the task finished.
 - An OmO edit that makes several replacements in one call now shows in OpenChamber 2.x as an edit card with its
   diff, like a single replacement, instead of a generic card listing the `edits` array as JSON. OpenCode 2.x has no
   `multiedit` tool, so OpenChamber did not recognize the name.

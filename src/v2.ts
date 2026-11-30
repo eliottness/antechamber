@@ -959,11 +959,14 @@ export class V2EventTranslator {
       return frames;
     }
     // Every terminal background task reports once, even one settled before a restart: OpenChamber 2.x drops the
-    // report of a call whose row it already shows finished.
+    // report of a call whose row it already shows finished. A history reload re-emits every old card once this
+    // state is gone (it ends with the turn), and OpenChamber 2.x makes the report a message placed by `created`
+    // under an id taken from the envelope (events.ts `session.synthetic`). So the report keeps the task's end time
+    // and an id of its own call: sent again, it replaces itself where the task ended, not in a new row at the end.
     const report = subagentReport(part);
-    if (report !== undefined && !ts.reported) {
+    if (report !== undefined && !ts.reported && state.status !== "running") {
       ts.reported = true;
-      frames.push(this.frame(directory, "session.synthetic", report));
+      frames.push(this.frame(directory, "session.synthetic", report, state.time.end, `evt_subagent_${part.id}`));
     }
     const background = backgroundShell(part);
     if (background !== undefined) {
@@ -1034,12 +1037,18 @@ export class V2EventTranslator {
     ];
   }
 
-  private frame(directory: string, type: string, data: Record<string, unknown>, created = Date.now()): V2Envelope {
+  private frame(
+    directory: string,
+    type: string,
+    data: Record<string, unknown>,
+    created = Date.now(),
+    id = genId("evt"),
+  ): V2Envelope {
     const aggregateID = typeof data.sessionID === "string" ? data.sessionID : undefined;
     const seq = aggregateID === undefined ? undefined : (this.sequences.get(aggregateID) ?? 0) + 1;
     if (aggregateID !== undefined && seq !== undefined) this.sequences.set(aggregateID, seq);
     return {
-      id: genId("evt"),
+      id,
       created,
       type,
       location: { directory },

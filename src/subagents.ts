@@ -140,6 +140,14 @@ export function updateTaskParts(parts: OCToolPart[], result: ToolResult, ended: 
     const input = part.state.input;
     const title = typeof input.description === "string" ? input.description : "task";
     const start = part.state.status === "pending" ? now : part.state.time.start;
+    // A card ends when its task did: OmO's `terminal_at`, else the end already recorded. Settling it again (a
+    // refresh, a restart) must not move it to the time antechamber looked.
+    const terminalAt = timestamp(data.terminal_at);
+    const end = Number.isFinite(terminalAt)
+      ? terminalAt
+      : part.state.status === "completed" || part.state.status === "error"
+        ? part.state.time.end
+        : now;
     const metadata = {
       ...previous,
       task: data,
@@ -160,10 +168,10 @@ export function updateTaskParts(parts: OCToolPart[], result: ToolResult, ended: 
         input,
         error: output || String(data.status ?? "task failed"),
         metadata,
-        time: { start, end: now },
+        time: { start, end },
       };
     } else {
-      part.state = { status: "completed", input, output, title, metadata, time: { start, end: now } };
+      part.state = { status: "completed", input, output, title, metadata, time: { start, end } };
     }
   });
 }
@@ -1021,7 +1029,8 @@ export class SubagentBridge {
           content: [{ type: "text", text: child.task.details.final_response ?? "" }],
         },
         !running,
-        Date.now(),
+        // A task OmO no longer keeps a record of ends when antechamber saw it end, not now.
+        child.task.terminalAt ?? Date.now(),
       );
     }
     return parts;

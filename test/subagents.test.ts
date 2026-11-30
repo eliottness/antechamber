@@ -18,7 +18,14 @@ import test, { type TestContext } from "node:test";
 import { AdapterServer } from "../src/server.js";
 import { ocIdFor, piSessionDir, SessionStore } from "../src/session-store.js";
 import { type ManagedSession, SessionManager } from "../src/sessions.js";
-import { evalAgentSession, findTask, findTaskBySession, JsonlTail, stripTaskSuffix } from "../src/subagents.js";
+import {
+  evalAgentSession,
+  findTask,
+  findTaskBySession,
+  JsonlTail,
+  stripTaskSuffix,
+  updateTaskParts,
+} from "../src/subagents.js";
 import type { OCEvent, OCMessageWithParts, OCToolPart } from "../src/types.js";
 import { toV2Message, type V2Envelope, V2EventTranslator } from "../src/v2.js";
 import { bugHarness } from "./bug-harness.js";
@@ -937,6 +944,51 @@ test("a finished background task reports its end state once, even to a translato
     assert.equal(settled.length, 1, part.callID);
     assert.notEqual((settled[0]?.data.metadata as Record<string, unknown> | undefined)?.status, "running");
   }
+});
+
+// OpenChamber 2.x makes a report a message at the envelope's `created`, under an id taken from the envelope's id, and
+// orders the transcript by `created` (events.ts `session.synthetic`, message-ordering.ts; OpenChamber 2.7.3). The
+// translator forgets a session's cards when its turn ends, and a history reload re-emits every old card. A restored
+// card is settled from OmO's task record (`terminal_at`, senpi-task/tasks/<id>.json) each time it is loaded.
+test("a re-sent report keeps the task's end time and identity instead of joining the end of the chat", () => {
+  const ended = 1_700_000_000_000;
+  const settle = (part: OCToolPart, now: number, details: Record<string, unknown>) =>
+    updateTaskParts([part], { details, content: [{ type: "text", text: "ok" }] }, true, now);
+  const part: OCToolPart = {
+    id: "prt_task_old_0",
+    sessionID: "ses_parent",
+    messageID: "msg_parent",
+    type: "tool",
+    tool: "task",
+    callID: "old",
+    state: {
+      status: "running",
+      input: { description: "Review", prompt: "go", subagent_type: "explore", background: true },
+      title: "Review",
+      metadata: { sessionID: "ses_child", task: { status: "running" } },
+      time: { start: ended - 60_000 },
+    },
+  };
+  settle(part, ended + 86_400_000, { status: "completed", terminal_at: new Date(ended).toISOString() });
+  assert.deepEqual(part.state.status !== "pending" && part.state.time, { start: ended - 60_000, end: ended });
+  settle(part, ended + 2 * 86_400_000, { status: "completed" });
+  assert.deepEqual(part.state.status !== "pending" && part.state.time, { start: ended - 60_000, end: ended });
+  const translator = new V2EventTranslator();
+  const update = { type: "message.part.updated", properties: { part } } as OCEvent;
+  const idle = { type: "session.idle", properties: { sessionID: "ses_parent" } } as OCEvent;
+  const reports = [
+    ...translator.translate("/w", update),
+    ...translator.translate("/w", idle),
+    ...translator.translate("/w", update),
+  ].filter((frame) => frame.type === "session.synthetic");
+  assert.equal(reports.length, 2, "the turn's end drops the translator's record of the report");
+  assert.deepEqual(
+    reports.map((frame) => ({ id: frame.id, created: frame.created })),
+    [
+      { id: "evt_subagent_prt_task_old_0", created: ended },
+      { id: "evt_subagent_prt_task_old_0", created: ended },
+    ],
+  );
 });
 
 test("partial lines and split UTF8 stream only after the terminating newline", async (t) => {
