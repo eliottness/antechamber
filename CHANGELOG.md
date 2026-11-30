@@ -7,6 +7,10 @@ and this project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Changed
+
+- OmO 5.1.89 (engine senpi 2026.11.30-2), up from 5.1.81.
+
 ## [2.0.20] - 2026-11-30
 
 - fix(subagents): keep background task reports where the task ended (#111)
