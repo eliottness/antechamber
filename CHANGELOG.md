@@ -7,6 +7,13 @@ and this project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Fixed
+
+- OpenChamber 2.8 shows the real context usage, the model picker and the thinking-effort control again. It loads no
+  model catalog while the backend lists no plugins, so the context gauge fell back to a 200k limit (a 1M-token model
+  showed 130%), the picker stayed on "Loading...", and the UI polled the plugin list every 25 ms. antechamber now
+  lists itself as the one active builtin plugin.
+
 ## [2.0.21] - 2026-11-30
 
 ### Changed

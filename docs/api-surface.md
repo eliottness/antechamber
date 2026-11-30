@@ -49,8 +49,8 @@ invented resource IDs.
 | `GET /api/credential` | 200 | `{location, data: []}`; no credentials are retained. |
 | `POST /api/credential` | 400 | `UnsupportedError`; configure providers in OmO. Unsupported. |
 | `GET /api/integration` | 200 | `{location, data: IntegrationInfo[]}`: one `mcp_{name}` integration (`metadata.source: "mcp"`, one `oauth` method) per OAuth-capable OmO MCP server, read like `GET /api/mcp`. Providers are not integrations here. |
-| `GET /api/plugin` | 200 | `{location, data: []}`; no OpenCode plugins are loaded by OmO. |
-| `POST /api/plugin/check` | 200 | Read-only update query returning `{location, data: []}`; there are no plugins to check. |
+| `GET /api/plugin` | 200 | `{location, data: [{id: "antechamber", source: {type: "builtin"}, features: {}, state: {status: "active"}}]}`: antechamber as the one active builtin, as OpenCode 2.4 lists its builtins once a location has activated. OpenChamber 2.8 loads no model catalog (context limits, model picker, thinking levels) while this list is empty. OmO loads no OpenCode plugins. |
+| `POST /api/plugin/check` | 200 | Read-only update query returning the same single builtin entry; there are no plugin packages to check. |
 | `POST /api/plugin/update` | 400 | `UnsupportedError`; plugin updates are unavailable with OmO. Unsupported. |
 | `POST /api/experimental/generate` | 503 | `{_tag: "ServiceUnavailableError", message: "No generation model is available through antechamber/OmO", service: "opencode"}`. |
 | `GET /api/experimental/session/stats` | 400 | `UnsupportedError`; session statistics are unavailable with OmO. Unsupported. |

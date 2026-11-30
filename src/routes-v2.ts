@@ -326,9 +326,18 @@ export async function handleV2(
     );
     return;
   }
+  // OpenCode 2.4 lists its builtin plugins once a location has activated, and OpenChamber 2.8 reads an empty list as
+  // "still activating": it polls every 25 ms for 5 s and keeps an empty model catalog (location-plugins.ts
+  // `waitForLocationPlugins`, `plugins.length > 0`; OpenChamber 2.8.1). antechamber's catalog is ready at once, so it
+  // lists itself as the one active builtin. The Plugins settings page only matches configured package and local
+  // plugins (pluginLoadState.ts), so this entry shows nowhere.
   if ((path === "/api/plugin" && method === "GET") || (path === "/api/plugin/check" && method === "POST")) {
     if (method === "POST") await services.body(req);
-    json(res, 200, withLocation([]));
+    json(
+      res,
+      200,
+      withLocation([{ id: "antechamber", source: { type: "builtin" }, features: {}, state: { status: "active" } }]),
+    );
     return;
   }
   if (path === "/api/plugin/update" && method === "POST") {
