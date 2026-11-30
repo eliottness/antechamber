@@ -350,6 +350,17 @@ function backgroundTask(
   return { output: "", metadata: { ...st.metadata, status: "running", sessionID } };
 }
 
+/** A background `task` call: its child is reported by `subagentReport` once it ends. */
+function isBackgroundTask(part: Extract<OCPart, { type: "tool" }>): boolean {
+  return part.tool === "task" && part.state.status !== "pending" && part.state.input.background === true;
+}
+
+/**
+ * The report's id without its prefix: the live frame is `evt_<id>`, and OpenChamber 2.x files it as the message
+ * `msg_<id>` (events.ts `session.synthetic`), which is the id the message list gives it.
+ */
+const subagentReportID = (part: Extract<OCPart, { type: "tool" }>) => `subagent_${part.id}`;
+
 /** OpenCode 2.x's report of a finished background subagent, which OpenChamber 2.x puts on the call's row. */
 function subagentReport(part: Extract<OCPart, { type: "tool" }>): Record<string, unknown> | undefined {
   const st = part.state;
@@ -369,6 +380,26 @@ function subagentReport(part: Extract<OCPart, { type: "tool" }>): Record<string,
     text: `<subagent sessionID="${childID}" state="${state}">\n${text}\n</subagent>`,
     ...(typeof description === "string" ? { description } : {}),
     metadata: { source: "subagent", childID, state, ...(typeof agent === "string" ? { agent } : {}) },
+  };
+}
+
+/**
+ * The report as the message list holds it: OpenCode 2.x keeps a finished background subagent's report in history as
+ * a synthetic message at the time the child ended. OpenChamber 2.8 adds a live report it does not hold yet at the end
+ * of the conversation, whatever its `created` (message-ordering.ts `insertMessageInEventOrder`), so a report missing
+ * from the list lands below the last reply.
+ */
+export function subagentReportMessage(part: Extract<OCPart, { type: "tool" }>): V2Message | undefined {
+  const report = subagentReport(part);
+  if (report === undefined || part.state.status === "pending" || part.state.status === "running") return undefined;
+  const { text, description, metadata } = report;
+  return {
+    id: `msg_${subagentReportID(part)}`,
+    time: { created: part.state.time.end },
+    type: "synthetic",
+    text: String(text),
+    ...(typeof description === "string" ? { description } : {}),
+    metadata: metadata as Record<string, unknown>,
   };
 }
 
@@ -506,8 +537,6 @@ interface ToolState {
   raw: string;
   /** Metadata last sent on `session.tool.progress`, as JSON. */
   metadata: string;
-  /** The background task's `session.synthetic` report last sent (its data and end time), as JSON. */
-  reported?: string;
 }
 
 interface SessionState {
@@ -527,6 +556,13 @@ interface SessionState {
 export class V2EventTranslator {
   private sessions = new Map<string, SessionState>();
   private sequences = new Map<string, number>();
+  /**
+   * Per session, the background tasks this translator saw running, with the report last sent for each (its data and
+   * end time, as JSON; undefined until one is sent). Unlike `sessions` it outlives the turn: a history reload
+   * re-emits every old card, and a report sent again for a task that ended earlier is a new row at the end of the
+   * conversation in OpenChamber 2.8 (see `subagentReportMessage`).
+   */
+  private reports = new Map<string, Map<string, string | undefined>>();
 
   translate(directory: string, ev: OCEvent): V2Envelope[] {
     switch (ev.type) {
@@ -595,6 +631,7 @@ export class V2EventTranslator {
       case "session.deleted": {
         const info = ev.properties.info;
         this.sessions.delete(info.id);
+        this.reports.delete(info.id);
         return [this.frame(directory, "session.deleted", { sessionID: info.id })];
       }
       case "session.status":
@@ -943,6 +980,11 @@ export class V2EventTranslator {
       ts.called = true;
       frames.push(this.frame(directory, "session.tool.called", { ...base, input: state.input, executed: false }));
     }
+    let reports = this.reports.get(part.sessionID);
+    if (isBackgroundTask(part) && state.status === "running" && !reports?.has(part.id)) {
+      if (reports === undefined) this.reports.set(part.sessionID, (reports = new Map()));
+      reports.set(part.id, undefined);
+    }
     const task = backgroundTask(part);
     if (task !== undefined) {
       if (!ts.ended) {
@@ -958,19 +1000,20 @@ export class V2EventTranslator {
       }
       return frames;
     }
-    // Every terminal background task reports, even one settled before a restart, and again when its outcome changes
-    // (a revived task ends anew): OpenChamber 2.x drops the report of a call whose row it already shows finished,
-    // and finishes the row from the last report it holds (subagent-run.ts `findSubagentRun`). A history reload
-    // re-emits every old card once this state is gone (it ends with the turn), and OpenChamber 2.x makes the report
-    // a message placed by `created` under an id taken from the envelope (events.ts `session.synthetic`). So the
-    // report keeps the task's end time and an id of its own call: sent again, it replaces itself where the task
-    // ended, not in a new row at the end.
+    // A background task this translator saw running reports when it ends, and again when its outcome changes (a
+    // revived task ends anew): OpenChamber 2.x finishes the row from the last report it holds (subagent-run.ts
+    // `findSubagentRun`). A card first seen finished (a history reload, an adapter restart) does not: its report is
+    // in the message list (`subagentReportMessage`), which OpenChamber 2.x reads again after a reconnect
+    // (event-reducer.ts `server.connected`). The frame keeps the task's end time and the list's id, so a report sent
+    // again replaces itself where the task ended.
     const report = subagentReport(part);
-    if (report !== undefined && state.status !== "running") {
+    if (report !== undefined && state.status !== "running" && reports?.has(part.id)) {
       const reported = safeJson([report, state.time.end]);
-      if (reported !== ts.reported) {
-        ts.reported = reported;
-        frames.push(this.frame(directory, "session.synthetic", report, state.time.end, `evt_subagent_${part.id}`));
+      if (reported !== reports.get(part.id)) {
+        reports.set(part.id, reported);
+        frames.push(
+          this.frame(directory, "session.synthetic", report, state.time.end, `evt_${subagentReportID(part)}`),
+        );
       }
     }
     const background = backgroundShell(part);
