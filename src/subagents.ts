@@ -127,7 +127,7 @@ export function updateTaskParts(parts: OCToolPart[], result: ToolResult, ended: 
     const old = isRecord(previous?.task) ? previous.task : {};
     const item = items?.[index];
     const current = items !== undefined ? (isRecord(item) ? item : {}) : index === 0 ? details : {};
-    const data = { ...old, ...current };
+    const data = mergeTaskDetails(old, current);
     const output = stripTaskSuffix(
       typeof data.final_response === "string"
         ? data.final_response
@@ -139,7 +139,22 @@ export function updateTaskParts(parts: OCToolPart[], result: ToolResult, ended: 
     );
     const input = part.state.input;
     const title = typeof input.description === "string" ? input.description : "task";
-    const start = part.state.status === "pending" ? now : part.state.time.start;
+    const status =
+      active(data.status) || (!ended && !terminal(data.status))
+        ? "running"
+        : result.isError || (terminal(data.status) && data.status !== "completed")
+          ? "error"
+          : "completed";
+    // A card ends when its task did: OmO's `terminal_at`, else the end already recorded for this same outcome.
+    // Settling it again (a refresh, a restart) must not move it to the time antechamber looked.
+    const terminalAt = timestamp(data.terminal_at);
+    const end = Number.isFinite(terminalAt)
+      ? terminalAt
+      : (part.state.status === "completed" || part.state.status === "error") && part.state.status === status
+        ? part.state.time.end
+        : now;
+    // The call's start is when antechamber saw it; a fast task's native end can precede it.
+    const start = Math.min(part.state.status === "pending" ? now : part.state.time.start, end);
     const metadata = {
       ...previous,
       task: data,
@@ -152,28 +167,48 @@ export function updateTaskParts(parts: OCToolPart[], result: ToolResult, ended: 
     };
     // Preserve a final result for the fallback even after the parent JSONL is gone.
     if (ended && output !== "" && !active(data.status)) data.final_response = output;
-    if (active(data.status) || (!ended && !terminal(data.status))) {
-      part.state = { status: "running", input, title, metadata, time: { start } };
-    } else if (result.isError || (terminal(data.status) && data.status !== "completed")) {
+    if (status === "running") {
+      part.state = {
+        status: "running",
+        input,
+        title,
+        metadata,
+        time: { start: part.state.status === "pending" ? now : part.state.time.start },
+      };
+    } else if (status === "error") {
       part.state = {
         status: "error",
         input,
         error: output || String(data.status ?? "task failed"),
         metadata,
-        time: { start, end: now },
+        time: { start, end },
       };
     } else {
-      part.state = { status: "completed", input, output, title, metadata, time: { start, end: now } };
+      part.state = { status: "completed", input, output, title, metadata, time: { start, end } };
     }
   });
 }
 
-/** Wake messages carry arrays of completion envelopes, not a flat details object. */
+/**
+ * Task details with an update merged in. `terminal_at` dates only the state it came with: OmO drops it when a task
+ * is revived, and its snapshots and completions omit it, so a change of status without one clears the old one.
+ */
+function mergeTaskDetails(known: Record<string, unknown>, update: Record<string, unknown>): Record<string, unknown> {
+  const merged = { ...known, ...update };
+  if (update.terminal_at === undefined && update.status !== undefined && update.status !== known.status)
+    delete merged.terminal_at;
+  return merged;
+}
+
+/**
+ * Wake messages carry arrays of completion envelopes, not a flat details object. A wake sent with a ticket wraps
+ * that array as `{producerDetails, ticketId}` (OmO core/agent-session.js).
+ */
 export function taskCompletions(value: unknown): Record<string, unknown>[] {
   if (Array.isArray(value)) return value.flatMap(taskCompletions);
   if (!isRecord(value)) return [];
   if (taskId(value.task_id)) return [value];
-  return taskCompletions(value.details);
+  return [...taskCompletions(value.details), ...taskCompletions(value.producerDetails)];
 }
 
 function optionalFile(path: string): string | undefined {
@@ -597,7 +632,7 @@ export class SubagentBridge {
       if (!this.children.has(id)) this.restore(id);
       const child = this.children.get(id);
       if (child?.session.info.parentID !== parent.info.id) continue;
-      child.task.details = { ...child.task.details, ...data };
+      child.task.details = mergeTaskDetails(child.task.details, data);
       if (terminal(data.status)) child.task.terminalAt = Date.now();
       this.refresh(child, true, false);
     }
@@ -648,7 +683,9 @@ export class SubagentBridge {
     if (updated < known) return false;
     if (active(data.status) && terminal(child.task.details.status) && updated <= (child.task.terminalAt ?? 0))
       return false;
-    child.task.details = { ...child.task.details, ...data };
+    child.task.details = mergeTaskDetails(child.task.details, data);
+    // A revived task's next end is its own, not the previous run's.
+    if (active(data.status)) delete child.task.terminalAt;
     return true;
   }
 
@@ -683,7 +720,7 @@ export class SubagentBridge {
       } else {
         // A repeated history read must not overwrite a newer completion wake.
         if (!terminal(child.task.details.status) || terminal(details.status))
-          child.task.details = { ...child.task.details, ...details };
+          child.task.details = mergeTaskDetails(child.task.details, details);
       }
       child.live ||= live;
       metadata.sessionID = child.session.info.id;
@@ -1021,8 +1058,12 @@ export class SubagentBridge {
           content: [{ type: "text", text: child.task.details.final_response ?? "" }],
         },
         !running,
-        Date.now(),
+        // A task OmO no longer keeps a record of ends when antechamber saw it end, not now.
+        child.task.terminalAt ?? Date.now(),
       );
+      // Keep that first end for the cards a later history read rebuilds (the registry persists it).
+      if (!running && (part.state.status === "completed" || part.state.status === "error"))
+        child.task.terminalAt ??= part.state.time.end;
     }
     return parts;
   }
