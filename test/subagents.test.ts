@@ -1699,8 +1699,11 @@ test("the message list holds a background task's report where its child ended", 
     state: "completed",
     agent: "explore",
   });
+  const before = at("reply while the child runs");
+  const after = at("reply after the child");
+  assert.ok(before >= 0 && after >= 0, "both replies are listed");
   assert.ok(
-    at("reply while the child runs") < report && report < at("reply after the child"),
+    before < report && report < after,
     `the report sits where the child ended: ${JSON.stringify(listed.map((item) => [item.type, item.time.created]))}`,
   );
 });
