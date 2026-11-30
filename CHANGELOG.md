@@ -7,6 +7,8 @@ and this project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [2.0.22] - 2026-11-30
+
 ### Fixed
 
 - OpenChamber 2.8 shows the real context usage, the model picker and the thinking-effort control again. It loads no
