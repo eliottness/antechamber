@@ -7,6 +7,16 @@ and this project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Fixed
+
+- OpenChamber 2.8 shows the real context usage, the model picker and the thinking-effort control again. It loads no
+  model catalog while the backend lists no plugins, so the context gauge fell back to a 200k limit (a 1M-token model
+  showed 130%), the picker stayed on "Loading...", and the UI polled the plugin list every 25 ms. antechamber now
+  lists itself as the one active builtin plugin.
+- Finished background subagents no longer pile up as "Subagent finished" rows at the end of the conversation. Their
+  reports are now kept in the message history where each child ended, and a history reload (after a compaction, for
+  example) no longer sends the reports of tasks that ended long before.
+
 ## [2.0.21] - 2026-11-30
 
 ### Changed

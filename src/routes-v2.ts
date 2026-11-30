@@ -16,7 +16,15 @@ import { formQuestionAnswer, questionFormID, toQuestionForm } from "./question-f
 import { getAgentName } from "./agent-name.js";
 import { vcsRead, VcsError } from "./vcs.js";
 import { announceSessionError, compactSession, unsupportedShare } from "./session-commands.js";
-import { defaultV2Model, flattenModels, toV2Message, toV2Session, type V2Message, type V2Session } from "./v2.js";
+import {
+  defaultV2Model,
+  flattenModels,
+  subagentReportMessage,
+  toV2Message,
+  toV2Session,
+  type V2Message,
+  type V2Session,
+} from "./v2.js";
 import type { OCSession } from "./types.js";
 import { SHELL_CANCELLATION_KEY } from "./omo-shells.js";
 import { WorkStatusError } from "./work-status.js";
@@ -326,9 +334,18 @@ export async function handleV2(
     );
     return;
   }
+  // OpenCode 2.4 lists its builtin plugins once a location has activated, and OpenChamber 2.8 reads an empty list as
+  // "still activating": it polls every 25 ms for 5 s and keeps an empty model catalog (location-plugins.ts
+  // `waitForLocationPlugins`, `plugins.length > 0`; OpenChamber 2.8.1). antechamber's catalog is ready at once, so it
+  // lists itself as the one active builtin. The Plugins settings page only matches configured package and local
+  // plugins (pluginLoadState.ts), so this entry shows nowhere.
   if ((path === "/api/plugin" && method === "GET") || (path === "/api/plugin/check" && method === "POST")) {
     if (method === "POST") await services.body(req);
-    json(res, 200, withLocation([]));
+    json(
+      res,
+      200,
+      withLocation([{ id: "antechamber", source: { type: "builtin" }, features: {}, state: { status: "active" } }]),
+    );
     return;
   }
   if (path === "/api/plugin/update" && method === "POST") {
@@ -837,6 +854,14 @@ export async function handleV2(
           const item = services.sessions.compaction(sessionId, managed.compactionID);
           if (item !== undefined) messagesWithTurns.push(item);
         }
+        // Each finished background subagent's report, where its child ended (see `subagentReportMessage`).
+        for (const message of history)
+          for (const part of message.parts) {
+            const report = part.type === "tool" ? subagentReportMessage(part) : undefined;
+            if (report === undefined) continue;
+            const before = messagesWithTurns.findLastIndex((item) => item.time.created <= report.time.created);
+            messagesWithTurns.splice(before + 1, 0, report);
+          }
         let messages = messagesWithTurns;
         if (order !== "asc") messages = messages.reverse(); // v2 default is newest-first
         const cursor = url.searchParams.get("cursor");

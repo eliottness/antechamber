@@ -193,7 +193,9 @@ test("V232-036: reports experimental session usage statistics", async (t) => {
   );
 });
 
-test("plugins expose empty read-only inventories and reject updates", async (t) => {
+// OpenChamber 2.8 loads no model catalog until the plugin list has an entry (location-plugins.ts
+// `waitForLocationPlugins`; OpenChamber 2.8.1), so the inventory lists antechamber as OpenCode 2.4 lists a builtin.
+test("plugins list antechamber as the one active builtin and reject updates", async (t) => {
   const { root, url } = await startServer(t);
   for (const response of [
     await fetch(`${url}/api/plugin`),
@@ -201,7 +203,10 @@ test("plugins expose empty read-only inventories and reject updates", async (t) 
     await postJson(url, "/api/plugin/check", { target: "example" }),
   ]) {
     assert.equal(response.status, 200);
-    assert.deepEqual(await response.json(), { location: { directory: root }, data: [] });
+    assert.deepEqual(await response.json(), {
+      location: { directory: root },
+      data: [{ id: "antechamber", source: { type: "builtin" }, features: {}, state: { status: "active" } }],
+    });
   }
   const update = await postJson(url, "/api/plugin/update", { targets: ["example"] });
   assert.equal(update.status, 400);

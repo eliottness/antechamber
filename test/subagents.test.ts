@@ -28,7 +28,7 @@ import {
   updateTaskParts,
 } from "../src/subagents.js";
 import type { OCEvent, OCMessageWithParts, OCToolPart } from "../src/types.js";
-import { toV2Message, type V2Envelope, V2EventTranslator } from "../src/v2.js";
+import { subagentReportMessage, toV2Message, type V2Envelope, V2EventTranslator } from "../src/v2.js";
 import { bugHarness } from "./bug-harness.js";
 
 const fixture = JSON.parse(readFileSync("test/fixtures/omo-tools/task.json", "utf8"));
@@ -895,7 +895,9 @@ test("a background task outliving its step reaches v2 as a running background su
   assert.notEqual(finished?.state.metadata.status, "running");
 });
 
-test("a finished background task reports its end state once, even to a translator started after it ended", () => {
+// A card first seen finished (a history reload, an adapter restart) is not reported live: its report is in the
+// message list, which OpenChamber 2.x reads again after a reconnect (event-reducer.ts `server.connected`; 2.8.1).
+test("a finished background task is listed with its end state and not re-sent to a translator that never saw it run", () => {
   const card = (id: string, state: OCToolPart["state"]): OCToolPart => ({
     id: `prt_task_${id}_0`,
     sessionID: "ses_parent",
@@ -931,14 +933,24 @@ test("a finished background task reports its end state once, even to a translato
     const translator = new V2EventTranslator();
     const update = { type: "message.part.updated", properties: { part } } as OCEvent;
     const frames = [...translator.translate("/w", update), ...translator.translate("/w", update)];
-    const reports = frames.filter((frame) => frame.type === "session.synthetic");
-    assert.equal(reports.length, 1, part.callID);
-    assert.deepEqual(reports[0]?.data.metadata, {
-      source: "subagent",
-      childID: `ses_${part.callID === "done" ? "completed" : part.callID}`,
-      state,
-      agent: "explore",
-    });
+    assert.deepEqual(
+      frames.filter((frame) => frame.type === "session.synthetic"),
+      [],
+      part.callID,
+    );
+    const listed = subagentReportMessage(part);
+    assert.deepEqual(
+      { created: listed?.time.created, metadata: listed?.metadata },
+      {
+        created: 2,
+        metadata: {
+          source: "subagent",
+          childID: `ses_${part.callID === "done" ? "completed" : part.callID}`,
+          state,
+          agent: "explore",
+        },
+      },
+    );
     const settled = frames.filter(
       (frame) => frame.type === "session.tool.success" || frame.type === "session.tool.failed",
     );
@@ -947,9 +959,9 @@ test("a finished background task reports its end state once, even to a translato
   }
 });
 
-// OpenChamber 2.x makes a report a message at the envelope's `created`, under an id taken from the envelope's id, and
-// orders the transcript by `created` (events.ts `session.synthetic`, message-ordering.ts; OpenChamber 2.7.3). The
-// translator forgets a session's cards when its turn ends, and a history reload re-emits every old card. A restored
+// OpenChamber 2.x makes a report a message under an id taken from the envelope's id (events.ts `session.synthetic`),
+// and puts one it does not hold yet at the end of the conversation, whatever its `created` (message-ordering.ts
+// `insertMessageInEventOrder`; OpenChamber 2.8.1). A history reload re-emits every old card. A restored
 // card is settled from OmO's task record (`terminal_at`, senpi-task/tasks/<id>.json) each time it is loaded.
 const backgroundCard = (id: string, start: number): OCToolPart => ({
   id: `prt_task_${id}_0`,
@@ -982,13 +994,17 @@ const cardUpdate = (part: OCToolPart) =>
   ({ type: "message.part.updated", properties: { part: structuredClone(part) } }) satisfies OCEvent;
 const parentIdle = { type: "session.idle", properties: { sessionID: "ses_parent" } } satisfies OCEvent;
 
-test("a re-sent report keeps the task's end time and identity instead of joining the end of the chat", () => {
+test("a task seen running reports once at its end time, and a reload after the turn does not report it again", () => {
   const part = backgroundCard("old", 100);
+  const running = cardUpdate(part);
   settleCard(part, 9_000, { status: "completed", terminal_at: new Date(200).toISOString() });
   assert.deepEqual(cardTime(part), { start: 100, end: 200 });
   const other = backgroundCard("other", 100);
+  const otherRunning = cardUpdate(other);
   settleCard(other, 300, { status: "completed" });
   const reports = reportsOf(new V2EventTranslator(), [
+    running,
+    otherRunning,
     cardUpdate(part),
     cardUpdate(part),
     parentIdle,
@@ -997,11 +1013,15 @@ test("a re-sent report keeps the task's end time and identity instead of joining
   ]);
   assert.deepEqual(
     reports.map(({ created }) => created),
-    [200, 200, 300],
-    "an identical re-send is suppressed until the turn ends",
+    [200, 300],
+    "a card re-emitted after the turn ends is not reported again",
   );
-  assert.equal(reports[0]?.id, reports[1]?.id);
-  assert.notEqual(reports[0]?.id, reports[2]?.id);
+  assert.equal(
+    reports[0]?.id.replace(/^evt_/, "msg_"),
+    subagentReportMessage(part)?.id,
+    "live and listed are one message",
+  );
+  assert.notEqual(reports[0]?.id, reports[1]?.id);
 });
 
 test("a card settled again without a native end keeps its first end", () => {
@@ -1014,8 +1034,9 @@ test("a card settled again without a native end keeps its first end", () => {
 test("a revived task reports its new end, not the previous run's", () => {
   const part = backgroundCard("revived", 100);
   const translator = new V2EventTranslator();
+  const running = cardUpdate(part);
   settleCard(part, 9_000, { status: "error", terminal_at: new Date(200).toISOString() });
-  const failed = reportsOf(translator, [cardUpdate(part)]);
+  const failed = reportsOf(translator, [running, cardUpdate(part)]);
   // OmO drops `terminal_at` on revival; its snapshots and completions do not carry one (omo-task.js).
   updateTaskParts([part], { details: { status: "running" } }, false, 300);
   settleCard(part, 400, { status: "completed" });
@@ -1607,6 +1628,84 @@ test("a deleted child stays deleted after a parent history read and a restart", 
   await fetch(`${second.url}/api/session/${parent.info.id}/message?${query}`).then(responseData);
   assert.ok(!(await ids(second.url)).includes(childID));
   assert.equal((await fetch(`${second.url}/api/session/${childID}?${query}`)).status, 404);
+});
+
+// OpenCode 2.x keeps a finished background subagent's report in history as a synthetic message at the time the
+// child ended; OpenChamber 2.8 puts a report missing from the list at the end of the conversation
+// (message-ordering.ts `insertMessageInEventOrder`; OpenChamber 2.8.1).
+test("the message list holds a background task's report where its child ended", async (t) => {
+  const { manager, parentPath, store, directory, parent } = setup(t);
+  const entry = (id: string, parentId: string | null, timestamp: number, message: Record<string, unknown>) => ({
+    type: "message",
+    id,
+    parentId,
+    timestamp,
+    message,
+  });
+  const text = (value: string) => ({ role: "assistant", stopReason: "stop", content: [{ type: "text", text: value }] });
+  const args = { task_summary: "Background child", subagent_type: "explore", run_in_background: true, prompt: "go" };
+  appendFileSync(
+    parentPath,
+    `${[
+      entry("a", null, 1_000, {
+        role: "assistant",
+        stopReason: "toolUse",
+        content: [{ type: "toolCall", id: "bg", name: "task", arguments: args }],
+      }),
+      entry("r", "a", 1_001, {
+        role: "toolResult",
+        toolName: "task",
+        toolCallId: "bg",
+        content: [{ type: "text", text: "Started" }],
+        details: { task_id: "st_bg", status: "running" },
+      }),
+      entry("b", "r", 2_000, text("reply while the child runs")),
+      {
+        type: "custom_message",
+        id: "wake",
+        parentId: "b",
+        timestamp: 3_000,
+        customType: "omo-senpi:wake",
+        details: [
+          {
+            customType: "senpi-task.completion",
+            details: [{ task_id: "st_bg", status: "completed", final_response: "background result" }],
+          },
+        ],
+      },
+      entry("c", "wake", 4_000, text("reply after the child")),
+    ]
+      .map((line) => JSON.stringify(line))
+      .join("\n")}\n`,
+  );
+  liveRecord(store, "st_bg", "completed", "background result");
+  await manager.disposeAll();
+  const server = new AdapterServer({ port: 0, host: "127.0.0.1", defaultDirectory: directory });
+  await server.start();
+  t.after(() => server.stop());
+  const listed = (await fetch(
+    `${server.url}/api/session/${parent.info.id}/message?order=asc&directory=${encodeURIComponent(directory)}`,
+  ).then(responseData)) as Array<{
+    type: string;
+    time: { created: number };
+    content?: Array<{ type: string; text?: string }>;
+    metadata?: { source?: string; childID?: string; state?: string };
+  }>;
+  const at = (reply: string) => listed.findIndex((item) => item.content?.some((block) => block.text === reply));
+  const report = listed.findIndex((item) => item.type === "synthetic" && item.metadata?.source === "subagent");
+  assert.deepEqual(listed[report]?.metadata, {
+    source: "subagent",
+    childID: ocIdFor("st_bg"),
+    state: "completed",
+    agent: "explore",
+  });
+  const before = at("reply while the child runs");
+  const after = at("reply after the child");
+  assert.ok(before >= 0 && after >= 0, "both replies are listed");
+  assert.ok(
+    before < report && report < after,
+    `the report sits where the child ended: ${JSON.stringify(listed.map((item) => [item.type, item.time.created]))}`,
+  );
 });
 
 test("dormant parent rebuilds batch children and applies trailing wake results", (t) => {
