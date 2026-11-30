@@ -7,6 +7,10 @@ and this project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Changed
+
+- OmO 5.1.90 (engine senpi 2026.11.30-3), up from 5.1.89.
+
 ## [2.0.22] - 2026-11-30
 
 ### Fixed
