@@ -574,7 +574,9 @@ export class V2EventTranslator {
   translate(directory: string, ev: OCEvent): V2Envelope[] {
     switch (ev.type) {
       case "session.inbox.enqueued":
-      case "session.inbox.delivered": {
+      case "session.inbox.delivered":
+      case "session.compaction.started":
+      case "session.compaction.ended": {
         const { created, ...data } = ev.properties;
         return [this.frame(directory, ev.type, data, created)];
       }
@@ -586,9 +588,7 @@ export class V2EventTranslator {
       case "session.revert.staged":
       case "session.revert.cleared":
       case "session.revert.committed":
-      case "session.compaction.started":
       case "session.compaction.delta":
-      case "session.compaction.ended":
       case "session.compaction.failed":
       case "shell.created":
       case "shell.exited":

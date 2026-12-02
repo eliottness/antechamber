@@ -558,6 +558,8 @@ interface Child {
 interface RefreshState {
   previousMessages: OCMessageWithParts[];
   previousStatus: ManagedSession["status"]["type"];
+  /** Whether the transcript was read before this refresh; what a first read finds is history, not news. */
+  loaded: boolean;
   running: boolean;
   costChanged: boolean;
   updatedParts: OCToolPart[];
@@ -946,6 +948,7 @@ export class SubagentBridge {
     const state: RefreshState = {
       previousMessages: child.session.messages ?? [],
       previousStatus: child.session.status.type,
+      loaded: child.loaded,
       running,
       costChanged:
         hydrate || running || child.loaded
@@ -1069,40 +1072,38 @@ export class SubagentBridge {
   }
 
   private publishRefresh(child: Child, state: RefreshState, publish: boolean): void {
+    const directory = child.session.info.directory;
+    const sessionID = child.session.info.id;
+    const status = () =>
+      this.emit(directory, { type: "session.status", properties: { sessionID, status: child.session.status } });
+    const changed = state.previousStatus !== child.session.status.type;
+    // As for a root turn, the execution starts before the steps it runs, so v2 judges its outcome by them.
+    if (changed && state.running) status();
     if (publish) {
       const before = new Map(state.previousMessages.map((message) => [message.info.id, JSON.stringify(message)]));
       const messages = child.session.messages ?? [];
       for (const [index, message] of messages.entries()) {
         if (before.get(message.info.id) === JSON.stringify(message)) continue;
-        this.emit(child.session.info.directory, { type: "message.updated", properties: { info: message.info } });
+        this.emit(directory, { type: "message.updated", properties: { info: message.info } });
         for (const part of message.parts) this.emitPart(child.session, part);
-        // v2 shows a compaction only as its record; announce one the child wrote after its transcript was loaded.
+        // v2 shows a compaction only as its record; announce one the child wrote after its transcript was read.
         const record =
-          before.size > 0 && !before.has(message.info.id)
-            ? compactionRecord(child.session, messages, index)
-            : undefined;
+          state.loaded && !before.has(message.info.id) ? compactionRecord(child.session, messages, index) : undefined;
         if (record === undefined) continue;
-        const sessionID = child.session.info.id;
-        this.emit(child.session.info.directory, {
+        const { id: inputID, reason, summary: text, time } = record;
+        this.emit(directory, {
           type: "session.compaction.started",
-          properties: { sessionID, inputID: record.id, reason: record.reason },
+          properties: { sessionID, inputID, reason, created: time.created },
         });
-        this.emit(child.session.info.directory, {
+        this.emit(directory, {
           type: "session.compaction.ended",
-          properties: { sessionID, inputID: record.id, reason: record.reason, text: record.summary, recent: "" },
+          properties: { sessionID, inputID, reason, text, recent: "", created: time.created },
         });
       }
     }
-    if (state.previousStatus !== child.session.status.type) {
-      this.emit(child.session.info.directory, {
-        type: "session.status",
-        properties: { sessionID: child.session.info.id, status: child.session.status },
-      });
-      if (!state.running)
-        this.emit(child.session.info.directory, {
-          type: "session.idle",
-          properties: { sessionID: child.session.info.id },
-        });
+    if (changed && !state.running) {
+      status();
+      this.emit(directory, { type: "session.idle", properties: { sessionID } });
     }
   }
 

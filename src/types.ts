@@ -249,7 +249,7 @@ export type OCEvent =
   | { type: "session.revert.committed"; properties: { sessionID: string; to: string } }
   | {
       type: "session.compaction.started";
-      properties: { sessionID: string; reason: string; inputID: string };
+      properties: { sessionID: string; reason: string; inputID: string; created?: number };
     }
   | {
       type: "session.compaction.delta";
@@ -257,7 +257,14 @@ export type OCEvent =
     }
   | {
       type: "session.compaction.ended";
-      properties: { sessionID: string; reason: string; inputID: string; text: string; recent: string };
+      properties: {
+        sessionID: string;
+        reason: string;
+        inputID: string;
+        text: string;
+        recent: string;
+        created?: number;
+      };
     }
   | {
       type: "session.compaction.failed";

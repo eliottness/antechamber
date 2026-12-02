@@ -597,22 +597,28 @@ test("terminal record atomically archives and emits idle after streaming shared 
 test("a watched child's new compaction reaches v2 once, as its listed compaction record", async (t) => {
   const { manager, parent, store, bus, events } = setup(t);
   const child = liveRecord(store);
+  // An open child whose transcript holds only its header: its first turn and compaction arrive in one write.
+  writeFileSync(child.path, `${transcript("unused").split("\n")[0]}\n`);
   start(manager, parent, { category: "quick", task_summary: "Child", prompt: "work" });
   result(manager, parent, { task_id: "st_child", status: "running" }, "", false);
   const childID = ocIdFor("st_child");
   assert.equal(manager.get(childID)?.status.type, "busy");
+  assert.deepEqual(manager.messages(childID), []);
   const from = events.length;
-  const append = (entry: Record<string, unknown>) => appendFileSync(child.path, `${JSON.stringify(entry)}\n`);
+  const lines = (entries: Record<string, unknown>[]) => entries.map((entry) => `${JSON.stringify(entry)}\n`).join("");
 
   const ended = eventWhen(bus, (event) => event.type === "session.compaction.ended");
-  append({
-    type: "compaction",
-    id: "cmp",
-    parentId: "z",
-    timestamp: 5,
-    summary: "child summary",
-    firstKeptEntryId: "z",
-  });
+  appendFileSync(
+    child.path,
+    lines([
+      ...transcript("child reply")
+        .trim()
+        .split("\n")
+        .slice(1)
+        .map((line) => JSON.parse(line) as Record<string, unknown>),
+      { type: "compaction", id: "cmp", parentId: "z", timestamp: 5, summary: "child summary", firstKeptEntryId: "z" },
+    ]),
+  );
   await ended;
   const later = eventWhen(
     bus,
@@ -621,13 +627,23 @@ test("a watched child's new compaction reaches v2 once, as its listed compaction
       event.properties.part.type === "text" &&
       event.properties.part.text === "after",
   );
-  append({
-    type: "message",
-    id: "after",
-    parentId: "cmp",
-    timestamp: 6,
-    message: { role: "assistant", provider: "anthropic", model: "haiku", content: [{ type: "text", text: "after" }] },
-  });
+  appendFileSync(
+    child.path,
+    lines([
+      {
+        type: "message",
+        id: "after",
+        parentId: "cmp",
+        timestamp: 6,
+        message: {
+          role: "assistant",
+          provider: "anthropic",
+          model: "haiku",
+          content: [{ type: "text", text: "after" }],
+        },
+      },
+    ]),
+  );
   await later;
 
   const translator = new V2EventTranslator();
@@ -639,14 +655,56 @@ test("a watched child's new compaction reaches v2 once, as its listed compaction
   );
   assert.ok(listed);
   const record = manager.compaction(childID, listed.info.id);
+  assert.ok(record);
   assert.deepEqual(
-    { id: records[0]?.data.inputID, text: records[0]?.data.text },
-    { id: record?.id, text: "child summary" },
+    { id: records[0]?.data.inputID, text: records[0]?.data.text, created: records[0]?.created },
+    { id: record.id, text: "child summary", created: record.time.created },
   );
   assert.ok(
     !frames.some(
       (frame) => frame.type === "session.text.started" && frame.data.assistantMessageID === `${listed.info.id}_summary`,
     ),
+  );
+});
+
+test("a child whose last step failed ends its v2 execution as failed", async (t) => {
+  const { manager, parent, store, bus, events } = setup(t);
+  const child = liveRecord(store);
+  const failed = transcript("unused")
+    .trim()
+    .split("\n")
+    .map((line) => JSON.parse(line) as Record<string, unknown>)
+    .slice(0, -1);
+  failed.push({
+    type: "message",
+    id: "z",
+    parentId: "r",
+    timestamp: 4,
+    message: {
+      role: "assistant",
+      provider: "anthropic",
+      model: "haiku",
+      content: [{ type: "text", text: "partial" }],
+      stopReason: "error",
+      errorMessage: "provider failed",
+    },
+  });
+  writeFileSync(child.path, `${failed.map((entry) => JSON.stringify(entry)).join("\n")}\n`);
+  const translator = new V2EventTranslator();
+  start(manager, parent, { category: "quick", task_summary: "Child", prompt: "work" });
+  result(manager, parent, { task_id: "st_child", status: "running" }, "", false);
+  const childID = ocIdFor("st_child");
+  const idle = eventWhen(bus, (event) => event.type === "session.idle" && event.properties.sessionID === childID);
+  put(`${child.recordPath}.tmp`, { ...child.data, status: "completed" });
+  renameSync(`${child.recordPath}.tmp`, child.recordPath);
+  await idle;
+
+  const outcomes = events
+    .flatMap((event) => translator.translate("/w", event))
+    .filter((frame) => frame.data.sessionID === childID && frame.type.startsWith("session.execution."));
+  assert.deepEqual(
+    outcomes.map((frame) => frame.type),
+    ["session.execution.started", "session.execution.failed"],
   );
 });
 
