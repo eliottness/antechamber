@@ -552,14 +552,16 @@ interface Child {
   recordPath: string | undefined;
   watchers: Map<string, FSWatcher>;
   loaded: boolean;
+  /** Whether a native transcript (not the fallback) was read, even one holding only its header. */
+  transcriptRead: boolean;
   live: boolean;
 }
 
 interface RefreshState {
   previousMessages: OCMessageWithParts[];
   previousStatus: ManagedSession["status"]["type"];
-  /** Whether the transcript was read before this refresh; what a first read finds is history, not news. */
-  loaded: boolean;
+  /** Whether a native transcript was read before this refresh; what a first read finds is history, not news. */
+  transcriptRead: boolean;
   running: boolean;
   costChanged: boolean;
   updatedParts: OCToolPart[];
@@ -758,6 +760,7 @@ export class SubagentBridge {
       livePath: undefined,
       recordPath: undefined,
       loaded: false,
+      transcriptRead: false,
       live: false,
     };
     this.children.set(session.info.id, child);
@@ -948,7 +951,7 @@ export class SubagentBridge {
     const state: RefreshState = {
       previousMessages: child.session.messages ?? [],
       previousStatus: child.session.status.type,
-      loaded: child.loaded,
+      transcriptRead: child.transcriptRead,
       running,
       costChanged:
         hydrate || running || child.loaded
@@ -1041,6 +1044,7 @@ export class SubagentBridge {
       child.session.messages = this.fallback(child);
     }
     child.loaded = true;
+    child.transcriptRead = raw !== undefined;
     // Each child reports only its own spend; OpenChamber sums the subtree by parentID.
     return syncSessionCost(child.session);
   }
@@ -1088,7 +1092,9 @@ export class SubagentBridge {
         for (const part of message.parts) this.emitPart(child.session, part);
         // v2 shows a compaction only as its record; announce one the child wrote after its transcript was read.
         const record =
-          state.loaded && !before.has(message.info.id) ? compactionRecord(child.session, messages, index) : undefined;
+          state.transcriptRead && !before.has(message.info.id)
+            ? compactionRecord(child.session, messages, index)
+            : undefined;
         if (record === undefined) continue;
         const { id: inputID, reason, summary: text, time } = record;
         this.emit(directory, {

@@ -667,6 +667,40 @@ test("a watched child's new compaction reaches v2 once, as its listed compaction
   );
 });
 
+test("a child transcript found after its fallback announces none of its old compactions", async (t) => {
+  const { manager, parent, store, bus, events } = setup(t);
+  const child = liveRecord(store);
+  rmSync(child.path);
+  start(manager, parent, { category: "quick", task_summary: "Child", prompt: "work" });
+  result(manager, parent, { task_id: "st_child", status: "running" }, "", false);
+  const childID = ocIdFor("st_child");
+  assert.ok(!texts(manager.messages(childID)).includes("child reply"));
+  const from = events.length;
+
+  const found = eventWhen(
+    bus,
+    (event) =>
+      event.type === "message.part.updated" &&
+      event.properties.part.type === "text" &&
+      event.properties.part.text === "child reply",
+  );
+  put(
+    child.path,
+    `${transcript("child reply")}${JSON.stringify({ type: "compaction", id: "old", parentId: "z", timestamp: 5, summary: "old summary", firstKeptEntryId: "z" })}\n`,
+  );
+  put(`${child.recordPath}.tmp`, child.data);
+  renameSync(`${child.recordPath}.tmp`, child.recordPath);
+  await found;
+
+  assert.ok(
+    (manager.messages(childID) ?? []).some((message) => message.parts.some((part) => part.type === "compaction")),
+  );
+  assert.deepEqual(
+    events.slice(from).filter((event) => event.type.startsWith("session.compaction.")),
+    [],
+  );
+});
+
 test("a child whose last step failed ends its v2 execution as failed", async (t) => {
   const { manager, parent, store, bus, events } = setup(t);
   const child = liveRecord(store);
