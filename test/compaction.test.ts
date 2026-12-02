@@ -40,6 +40,54 @@ test("manual compaction shows progress and its summary live and after restart", 
   );
 });
 
+// The v2 list shows a compaction as one `compaction` record. OpenChamber 2.8 appends any message it learned from
+// events but cannot find in the list at the end of the transcript, so the v1 `/compact` turn and its summary reply
+// stayed pinned below every newer message.
+test("v2 clients learn of a compaction only through its compaction record", { timeout: 15000 }, async (t) => {
+  const h = bugHarness(t);
+  const session = await h.manager.create(h.root);
+  await h.manager.prompt(session.id, "normal");
+  const from = h.frames.length;
+
+  assert.deepEqual(await compactSession(h.manager, session.id), { kind: "compacted" });
+  await h.manager.reloadMessages(session.id);
+
+  const hidden = (h.manager.messages(session.id) ?? [])
+    .filter(
+      (m) =>
+        m.parts.some((part) => part.type === "compaction") || (m.info.role === "assistant" && m.info.summary === true),
+    )
+    .map((m) => m.info.id);
+  assert.equal(hidden.length, 2);
+  const frames = h.frames.slice(from);
+  assert.ok(frames.some((frame) => frame.type === "session.compaction.ended"));
+  const leaked = frames.filter((frame) =>
+    hidden.includes(String(frame.data.assistantMessageID ?? frame.data.messageID ?? "")),
+  );
+  assert.deepEqual(
+    leaked.map((frame) => frame.type),
+    [],
+  );
+});
+
+test("a manual compaction after a failed turn and a history reload ends as succeeded", {
+  timeout: 15000,
+}, async (t) => {
+  const h = bugHarness(t);
+  const session = await h.manager.create(h.root);
+  await h.manager.prompt(session.id, "error");
+  await h.manager.reloadMessages(session.id);
+  const from = h.frames.length;
+
+  assert.deepEqual(await compactSession(h.manager, session.id), { kind: "compacted" });
+
+  const outcomes = h.frames.slice(from).filter((frame) => frame.type.startsWith("session.execution."));
+  assert.deepEqual(
+    outcomes.map((frame) => frame.type),
+    ["session.execution.started", "session.execution.succeeded"],
+  );
+});
+
 test("reverting the /compact turn restores the conversation before the compaction", { timeout: 15000 }, async (t) => {
   const h = bugHarness(t);
   const session = await h.manager.create(h.root);

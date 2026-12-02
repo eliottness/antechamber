@@ -16,7 +16,7 @@ import {
 import { basename, dirname, join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { piAgentDir } from "./agent-dir.js";
-import { syncSessionCost } from "./pi-event-translation.js";
+import { compactionRecord, syncSessionCost } from "./pi-event-translation.js";
 import { ocIdFor, SessionPersistenceError, SessionStore, sessionUsageEntry } from "./session-store.js";
 import type { ManagedSession } from "./sessions.js";
 import { type EvalAgent, mapTool, resultText, type ToolResult, toolMappers } from "./tool-map.js";
@@ -1071,10 +1071,26 @@ export class SubagentBridge {
   private publishRefresh(child: Child, state: RefreshState, publish: boolean): void {
     if (publish) {
       const before = new Map(state.previousMessages.map((message) => [message.info.id, JSON.stringify(message)]));
-      for (const message of child.session.messages ?? []) {
+      const messages = child.session.messages ?? [];
+      for (const [index, message] of messages.entries()) {
         if (before.get(message.info.id) === JSON.stringify(message)) continue;
         this.emit(child.session.info.directory, { type: "message.updated", properties: { info: message.info } });
         for (const part of message.parts) this.emitPart(child.session, part);
+        // v2 shows a compaction only as its record; announce one the child wrote after its transcript was loaded.
+        const record =
+          before.size > 0 && !before.has(message.info.id)
+            ? compactionRecord(child.session, messages, index)
+            : undefined;
+        if (record === undefined) continue;
+        const sessionID = child.session.info.id;
+        this.emit(child.session.info.directory, {
+          type: "session.compaction.started",
+          properties: { sessionID, inputID: record.id, reason: record.reason },
+        });
+        this.emit(child.session.info.directory, {
+          type: "session.compaction.ended",
+          properties: { sessionID, inputID: record.id, reason: record.reason, text: record.summary, recent: "" },
+        });
       }
     }
     if (state.previousStatus !== child.session.status.type) {

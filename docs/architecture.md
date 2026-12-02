@@ -184,6 +184,18 @@ markers below newer output. Historical evidence: the installed OpenChamber 1.24.
 `useAppFontEffects-DcdrFv2Z.js` parent-based turn projector and copied-session
 desktop/phone replay on 2026-10-18.
 
+The v2 message list and `/api/event` show a compaction only as its `compaction`
+record; the marker and summary are never announced as a prompt or a step
+(`GET /api/session/{id}/message/{messageID}` still serves either one by its ID).
+OpenChamber 2.8.1 merges a list fetch into its store (`Id` -> `nk` in
+`useProjectsStore-DVKybElK.js`) by inserting the fetched block and keeping each
+stored message the list lacks beside it, so a summary reply learned from events
+was drawn as an extra assistant reply and could stay below newer messages. A
+subagent's compaction, read from its JSONL, is announced the same way when it
+appears in an already-loaded transcript. Evidence, 2026-12-02: OpenChamber 2.8.1
+driven by the fake agent drew the summary twice before the change and once after;
+the pinned position itself was not reproduced before the change.
+
 OmO cancels a running compaction whenever its active tool set changes
 (`setActiveTools` -> `abortCompaction`, senpi `chunks/chunk-NNQ7DPUD.js`), and a
 freshly started agent registers its MCP servers' tools about a second after

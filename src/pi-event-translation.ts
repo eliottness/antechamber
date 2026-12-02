@@ -207,6 +207,30 @@ export function compactionMessages(
 }
 
 /**
+ * The v2 `compaction` record of the completed compaction whose marker is `history[index]`, as the message list shows
+ * it: the admitted ID when a compact request named one, else the marker's own.
+ */
+export function compactionRecord(s: ManagedSession, history: OCMessageWithParts[], index: number) {
+  const message = history[index];
+  const summary = history[index + 1];
+  if (message === undefined || summary?.info.role !== "assistant" || !summary.info.summary) return undefined;
+  const entryID = message.info.id.replace(/^msg_compaction_/, "");
+  const admittedID =
+    Object.keys(s.tree.messageEntries).find(
+      (key) => key !== message.info.id && s.tree.messageEntries[key] === entryID,
+    ) ?? message.info.id;
+  const content = summary.parts.find((part) => part.type === "text");
+  return {
+    id: admittedID,
+    type: "compaction" as const,
+    time: { created: s.tree.compactionAdmissions?.[admittedID] ?? message.info.time.created },
+    status: "completed" as const,
+    reason: s.tree.compactionReasons?.[entryID] ?? "manual",
+    summary: content?.type === "text" ? content.text : "",
+  };
+}
+
+/**
  * Events after which OmO's background work may have started or ended: monitor and wake-source snapshots,
  * tool results that launch work, and the custom messages OmO sends when a background session finishes.
  */

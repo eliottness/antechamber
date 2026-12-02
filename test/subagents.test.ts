@@ -594,6 +594,62 @@ test("terminal record atomically archives and emits idle after streaming shared 
   assert.deepEqual(readdirSync(join(state, "children")), ["st_child.jsonl"]);
 });
 
+test("a watched child's new compaction reaches v2 once, as its listed compaction record", async (t) => {
+  const { manager, parent, store, bus, events } = setup(t);
+  const child = liveRecord(store);
+  start(manager, parent, { category: "quick", task_summary: "Child", prompt: "work" });
+  result(manager, parent, { task_id: "st_child", status: "running" }, "", false);
+  const childID = ocIdFor("st_child");
+  assert.equal(manager.get(childID)?.status.type, "busy");
+  const from = events.length;
+  const append = (entry: Record<string, unknown>) => appendFileSync(child.path, `${JSON.stringify(entry)}\n`);
+
+  const ended = eventWhen(bus, (event) => event.type === "session.compaction.ended");
+  append({
+    type: "compaction",
+    id: "cmp",
+    parentId: "z",
+    timestamp: 5,
+    summary: "child summary",
+    firstKeptEntryId: "z",
+  });
+  await ended;
+  const later = eventWhen(
+    bus,
+    (event) =>
+      event.type === "message.part.updated" &&
+      event.properties.part.type === "text" &&
+      event.properties.part.text === "after",
+  );
+  append({
+    type: "message",
+    id: "after",
+    parentId: "cmp",
+    timestamp: 6,
+    message: { role: "assistant", provider: "anthropic", model: "haiku", content: [{ type: "text", text: "after" }] },
+  });
+  await later;
+
+  const translator = new V2EventTranslator();
+  const frames = events.slice(from).flatMap((event) => translator.translate("/w", event));
+  const records = frames.filter((frame) => frame.type === "session.compaction.ended");
+  assert.equal(records.length, 1);
+  const listed = (manager.messages(childID) ?? []).find((message) =>
+    message.parts.some((part) => part.type === "compaction"),
+  );
+  assert.ok(listed);
+  const record = manager.compaction(childID, listed.info.id);
+  assert.deepEqual(
+    { id: records[0]?.data.inputID, text: records[0]?.data.text },
+    { id: record?.id, text: "child summary" },
+  );
+  assert.ok(
+    !frames.some(
+      (frame) => frame.type === "session.text.started" && frame.data.assistantMessageID === `${listed.info.id}_summary`,
+    ),
+  );
+});
+
 test("history prefers archive over a conflicting completed live transcript", (t) => {
   const { manager, parent, store, state } = setup(t);
   liveRecord(store, "st_child", "completed", "stale live transcript");

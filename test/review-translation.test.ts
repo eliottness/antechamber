@@ -162,7 +162,10 @@ test("an auto-compaction between steps closes the waiting step first, so v2 neve
     { type: "agent_end" },
     { type: "agent_idle" },
   );
-  assert.equal(frames.filter((type) => type === "session.step.started").length, 3, frames.join(","));
+  // The tool step and the reply after the compaction; the summary reaches v2 only as the compaction record.
+  assert.equal(frames.filter((type) => type === "session.step.started").length, 2, frames.join(","));
+  const stepEnded = frames.indexOf("session.step.ended");
+  assert.ok(stepEnded >= 0 && stepEnded < frames.indexOf("session.compaction.started"), frames.join(","));
 });
 
 test("an assistant message stays incomplete until its tools settle, so OpenChamber never marks them Interrupted", (t) => {
