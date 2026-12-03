@@ -104,6 +104,25 @@ test("a catalog read admitted while stopping reuses the snapshot instead of star
   assert.equal(reads, 1, "an expired snapshot must not start an agent during shutdown");
 });
 
+test("a branch read while shutdown disposes text generation answers the cached branch", {
+  timeout: 5_000,
+}, async (t) => {
+  const { root, server, stop } = await branchServer(t);
+  const vcs = async () => ((await (await fetch(`${server.url}/api/vcs`)).json()) as { data: unknown }).data;
+  assert.deepEqual(await vcs(), { provider: "git", branch: { current: "main" } });
+  execFileSync("git", ["symbolic-ref", "HEAD", "refs/heads/other"], { cwd: root });
+  const generation = Promise.withResolvers<void>();
+  t.mock.method(server["textGeneration"], "dispose", () => generation.promise);
+  const stopping = stop();
+  try {
+    // Shutdown has begun but still waits on text generation: no Git read, and the known branch, as in v2.0.24.
+    assert.deepEqual(await vcs(), { provider: "git", branch: { current: "main" } });
+  } finally {
+    generation.resolve();
+    await stopping;
+  }
+});
+
 test("a pending Git HEAD lookup cannot allocate a watcher after stopping", { timeout: 5_000 }, async (t) => {
   const { root, server, watches, stop } = await branchServer(t);
   const lookup = server["branches"]["watchBranch"](root);

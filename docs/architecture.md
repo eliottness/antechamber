@@ -382,9 +382,10 @@ revert as soon as the interrupt answers (`session-actions.ts`
 busy and was refused with 400, so the revert never happened. The connector
 therefore sends `abort` with `awaitIdle: true`, which asks OmO to answer only
 once the run has stopped. That narrows the window but does not close it: native
-`agent_idle` was seen 7 ms after an answer, and a revert sent right after the
-answer can still meet a session marked busy and get 400 (review of PR #116, on
-v2.0.24 and v2.1 alike).
+`agent_idle` was seen after the answer, 7 ms after the interrupt was sent, and a
+revert sent right after an answer, even one whose receipt says `idle: true`,
+can still meet a session marked busy and get 400 (review of PR #116, on v2.0.24
+and v2.1 alike).
 
 ### User shell cancellation and extension commands
 

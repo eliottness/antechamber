@@ -74,8 +74,13 @@ export class BranchWatcher {
     return branch;
   }
 
-  async dispose(): Promise<void> {
+  /** Shutdown has begun: reads answer from the snapshot and no watcher starts, as the server's own flag did. */
+  stop(): void {
     this.stopping = true;
+  }
+
+  async dispose(): Promise<void> {
+    this.stop();
     const watchers = [...this.branchWatchers.values()];
     this.branchWatchers.clear();
     await Promise.all(this.branchChecks.values());

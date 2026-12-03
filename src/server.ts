@@ -118,6 +118,7 @@ export class AdapterServer {
 
   async stop(): Promise<void> {
     this.stopping = true;
+    this.branches.stop();
     this.latency.stop();
     // The release order: text generation, then the live catalog refreshes, then the branch watchers.
     await this.textGeneration.dispose();
