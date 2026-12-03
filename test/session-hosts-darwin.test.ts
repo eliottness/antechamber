@@ -99,6 +99,33 @@ test("darwin teardown escalates to SIGKILL for members that survive the grace wi
   ]);
 });
 
+test("darwin teardown counts slow process-table scans against the grace window", async () => {
+  let clock = 0;
+  const timeline: string[] = [];
+  const stopper = createDarwinHostStopper({
+    run: () => {
+      // Each scan takes 3 s, as `ps` can on a busy Mac.
+      clock += 3_000;
+      timeline.push("scan");
+      return `${[leader()].map(psLine).join("\n")}\n`;
+    },
+    cwdOf: () => "/project",
+    realpath: (path) => path,
+    signal: (_pid, signal) => timeline.push(signal),
+    delay: async (ms) => {
+      clock += ms;
+    },
+    now: () => clock,
+    graceMs: 5_000,
+    pollMs: 100,
+  });
+  await assert.rejects(stopper(OWNED), /survived shutdown/);
+  const term = timeline.indexOf("SIGTERM");
+  const kill = timeline.indexOf("SIGKILL");
+  // 100 ms + a 3 s scan twice exceeds the 5 s grace: two waits, then the scan that finds the SIGKILL targets.
+  assert.equal(timeline.slice(term + 1, kill).length, 3);
+});
+
 test("darwin teardown still kills a member that outlives its supervisor", async () => {
   // The supervisor exits on SIGTERM; the engine ignores it. Linux kills the engine by its recorded identity.
   const { stopper, signals } = harness([leader(), engine()], {

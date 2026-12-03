@@ -30,13 +30,13 @@ One line per module in `src/`:
 | `route-services.ts` | Shared route service contract, model parsing, async prompt admission, and compatibility version |
 | `routes-v1.ts` | OpenCode v1 compatibility routes (route table) |
 | `routes-v2.ts` | Assembles the OpenCode v2 `/api/*` route table; resolves the session before its sub-routes |
-| `routes-v2-catalog.ts` | v2 info, location, config, provider, model, agent, command, skill, plugin, credential, integration, generation |
-| `routes-v2-workspace.ts` | v2 shells, file search and watch, VCS, projects, debug location, web search, usage stubs |
-| `routes-v2-sessions.ts` | v2 session collection (list paging, create, active) and per-session read/update/delete/view/todo |
-| `routes-v2-turns.ts` | v2 prompt, context, command, shell, compact, interrupt, fork/revert, agent and model |
-| `routes-v2-messages.ts` | v2 message timeline (compaction records, idle boundaries, subagent reports), single message, inbox, diff |
+| `routes-v2-catalog.ts` | v2 info, location, config, provider, model, agent, command, skill, plugin, credential, integration and MCP (backed by `mcp.ts`) |
+| `routes-v2-workspace.ts` | v2 text generation (`/api/experimental/generate`), shells, file search and watch, VCS, projects, debug location, web search, usage stubs |
+| `routes-v2-sessions.ts` | v2 session collection (list paging, create, active), per-session read/update/delete/view/todo, fork/revert, agent/model, and diff |
+| `routes-v2-turns.ts` | v2 prompt, context, command, shell, compact, share, synthetic and interrupt |
+| `routes-v2-messages.ts` | v2 message timeline (compaction records, idle boundaries, subagent reports), single message, inbox |
 | `routes-v2-approvals.ts` | v2 permissions, questions and forms, per session and per directory |
-| `routes-work-status.ts` | `/antechamber/work-status` routes for the OmO Work section |
+| `routes-work-status.ts` | `/antechamber/work-status` handler for the OmO Work section, dispatched separately from the route tables (antechamber's own routes, authenticated with the run-record token) |
 | `v2.ts` | OpenCode v2 API translation layer (session/message shapes, v2 event translator) |
 | `sessions.ts` | `SessionManager` facade: collaborator wiring, create/remove, interrupt, live event entry point, shutdown |
 | `managed-session.ts` | The grouped `ManagedSession` state (re-exported from `sessions.ts`) |
@@ -72,7 +72,7 @@ One line per module in `src/`:
 | `agent-name.ts` | Agent name detection (env override, `oh-my-pi.jsonc`, package detection, fallback) |
 | `agent-dir.ts` | Resolves the pi/OmO agent directory (`PI_CODING_AGENT_DIR` / `OMO_CODING_AGENT_DIR`) |
 | `lifecycle.ts` | Idle session reaping and the live-process cap |
-| `misc-routes.ts` | Filesystem/search routes and unsupported-capability stubs (MCP, OAuth, skills, LSP, formatter) |
+| `misc-routes.ts` | File helper routes (`/file`, directory search) and `debugLog` |
 | `config.ts` | Environment variable reading (`ANTECHAMBER_`/`OCPI_` prefix fallback), state directory resolution |
 | `types.ts` | Shared OpenCode v1 type definitions |
 
@@ -92,7 +92,7 @@ One line per module in `src/`:
 It has its own `tsconfig.json` (DOM and Node) and shares the root toolchain: `npm run build` bundles it with
 esbuild (`npm run build:extension` alone), and `npm run typecheck`, `npm run lint` and `npm test` cover it. The
 bundles (`panel/main.js`, `status/main.js`, `service/main.js`, `runtime/launcher.js`) are gitignored but listed in
-the package's `files`. See [extensions/antechamber/README.md](../extensions/antechamber/README.md).
+the package's `files`; all four bundles are committed (see the root AGENTS.md NOTES). See [extensions/antechamber/README.md](../extensions/antechamber/README.md).
 
 ## Testing
 
@@ -162,8 +162,10 @@ repository root or in `docs/`.
 
 1. Check `docs/api-surface.md` for the route/event you're implementing and
    whether OpenChamber actually calls it.
-2. Implement the v1 route in `routes-v1.ts` and the v2 route in
-   `routes-v2.ts`; shared v2 message/session/event translation lives in `v2.ts`.
+2. Add the v1 route to its table in `routes-v1.ts`, and the v2 route to the
+   `routes-v2-*.ts` table for its concern (see the module table above);
+   `routes-v2.ts` only assembles those tables. Shared v2
+   message/session/event translation lives in `v2.ts`.
 3. Add a unit test under `test/` using the existing RPC/HTTP fixtures rather
    than a real agent process.
 4. If you're adding or renaming behavior tied to an environment variable,

@@ -1231,9 +1231,14 @@ export class SubagentBridge {
    * like any other end (omo-task.js `UZ`, "parent turn aborted"); background tasks keep running.
    * After an abort the call stays tracked, because its tool result can still arrive.
    */
-  finishCalls(parentID: string, cancelled = false): void {
+  /** The parent's task calls open now, so a later `finishCalls` can leave calls a newer turn started. */
+  openCalls(parentID: string): ReadonlySet<string> {
+    return new Set([...this.calls.keys()].filter((key) => key.startsWith(`${parentID}|`)));
+  }
+
+  finishCalls(parentID: string, cancelled = false, only?: ReadonlySet<string>): void {
     for (const [key, parts] of this.calls) {
-      if (!key.startsWith(`${parentID}|`)) continue;
+      if (!key.startsWith(`${parentID}|`) || (only !== undefined && !only.has(key))) continue;
       const parent = this.sessions.get(parentID);
       let waiting = false;
       for (const part of parts) {

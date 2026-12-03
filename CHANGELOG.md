@@ -10,32 +10,40 @@ and this project uses [Semantic Versioning](https://semver.org/).
 ### Added
 
 - An `antechamber-bug-fix` skill in `.agents/skills/`, which OmO loads in a trusted checkout. It turns the lessons of
-  bug-fix PRs #40-#114 into a workflow (pin the surface, find the first wrong layer, write the contract, make the
-  fixture fail for the real reason, test every entry point) and a list of traps that each shipped at least once.
+  the 50 most recent bug-fix PRs (#41-#114) into a workflow (pin the surface, find the first wrong layer, write the
+  contract, make the fixture fail for the real reason, test every entry point) and a list of traps that each shipped
+  at least once.
 
 ### Changed
 
-- The server is restructured, with no change to the HTTP contract beyond the stricter input checks below. Routes
-  are declarative tables matched in order with typed path parameters, split by concern (`routes-v2-*.ts`). Errors map
-  to HTTP in one place through `HttpError`. `server.ts` is a thin composition root over a catalog cache, a git
-  branch watcher and an event hub. `SessionManager` is a facade over focused modules (conversation queue, discovery,
-  revival, prompts, models, tree operations, queued RPCs, stop notices). 283 recorded route responses match the
-  previous release byte for byte.
+- The HTTP layer and the session manager are restructured, with no change to the HTTP contract beyond the stricter
+  input checks below. Routes are declarative tables matched in order with typed path parameters, split by concern
+  (`routes-v2-*.ts`). Errors map to HTTP in one place through `HttpError`. `server.ts` is a thin composition root
+  over a catalog cache, a git branch watcher and an event hub. `SessionManager` is a facade over focused modules
+  (conversation queue, discovery, revival, prompts, models, tree operations, queued RPCs, stop notices). 283
+  recorded route responses match the previous release byte for byte.
 - Request bodies are checked where they enter, and a wrong type now returns 400 instead of being passed on or
-  dropped, on four routes: `PATCH /api/session/{id}` (`title`, `archived`, `time`, `time.archived`, all checked even
-  when a valid `archived` is present), question replies (`answers`,
-  `comment`), permission replies (`decision`/`reply`, `message`) and `POST /api/session/{id}/command` (`name`,
-  `text`, `id`).
+  dropped, on four routes: `PATCH /api/session/{id}` (`title`, `archived`, `time`, `time.archived`), question
+  replies (`answers`, `comment`), permission replies (`decision`, `reply`, `message`) and
+  `POST /api/session/{id}/command` (`name`, `text`, `id`). When a body carries two forms of the same field (`archived`
+  and `time.archived`, `decision` and `reply`), both are checked before either is used.
 
 ### Fixed
 
 - Stopping a running `!` shell command now sends `abort_bash` before `abort`, as OmO requires (a plain `abort`
-  does not stop a user shell). The prompt after the stopped shell is no longer reported as interrupted. OmO sends no
-  idle event when no model turn ran, so the old interrupt flag stayed set until the next turn ended. A prompt sent
-  right after the stop also keeps its permission requests.
+  does not stop a user shell).
+- Stop now cancels only what was pending when it was pressed. A prompt sent while the Stop is still being answered
+  keeps its permission requests, and a repeated Stop no longer cancels a later turn's requests. A question or
+  permission left from before a shell still ends with the Stop, so the conversation can be reverted right after it.
+- The prompt after a stopped shell is no longer reported as interrupted. OmO sends no idle event when no model turn
+  ran, so the interrupt flag stayed set until the next turn ended.
+- A session whose model turn runs beside a `!` shell stays busy after the shell ends, instead of showing as idle
+  while the model still works.
+- Shutdown no longer leaves a catalog or command agent running. Reads that start while the server stops answer from
+  what is already known, and shutdown waits for the reads already in flight.
 - Shutting down on a busy Mac no longer fails with `spawnSync /bin/ps ETIMEDOUT`. The scan for the private OmO task
-  hosts to tear down no longer blocks the server and has a longer bound. The ownership checks before any signal are
-  unchanged.
+  hosts to tear down no longer blocks the server, and the 5 s grace period before SIGKILL now counts the time each
+  scan takes. The ownership checks before any signal are unchanged.
 - Four test races that failed the suite under load are gone, and the diff tests no longer depend on the machine's
   commit-signing setup.
 

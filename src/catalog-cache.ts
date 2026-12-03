@@ -11,6 +11,9 @@ export class CatalogCache {
   private readonly commandSnapshots = new Map<string, Awaited<ReturnType<typeof getCommands>>>();
   private readonly commandColdReads = new Map<string, { expiresAt: number; promise: ReturnType<typeof getCommands> }>();
   private readonly pendingRefreshes = new Set<Promise<void>>();
+  /** Every catalog and command read in flight, foreground or not: each may own an agent process. */
+  private readonly reads = new Set<Promise<unknown>>();
+  private draining = false;
 
   constructor(
     private readonly defaultDirectory: string,
@@ -23,6 +26,8 @@ export class CatalogCache {
     client?: PiRpcClient,
     mode: "cached" | "read" | "settled" = "cached",
   ): Promise<Catalog> {
+    // Once shutdown starts, a read answers from what is known instead of starting an agent that could outlive it.
+    if (this.draining) return this.catalogPromise ?? Promise.resolve({ providers: [], defaults: {} });
     // A live session's agent can only refresh an existing snapshot: its get_state reports that session's
     // selected model, so the first snapshot (and the configured default) always comes from a fresh agent.
     const pi = this.catalogPromise === undefined ? undefined : (client ?? this.liveClient(directory));
@@ -64,14 +69,15 @@ export class CatalogCache {
         }
         return previous ?? { providers: [], defaults: {} };
       });
-    return this.catalogPromise;
+    return this.track(this.catalogPromise);
   }
 
   async commands(directory: string, client?: PiRpcClient, refresh = false): ReturnType<typeof getCommands> {
     const pi = client ?? this.liveClient(directory);
     const cold = this.commandColdReads.get(directory);
     if (pi === undefined && cold !== undefined && Date.now() < cold.expiresAt) return cold.promise;
-    const request = getCommands(directory, pi, refresh);
+    if (this.draining) return cold?.promise ?? this.commandSnapshots.get(directory) ?? [];
+    const request = this.track(getCommands(directory, pi, refresh));
     if (pi === undefined) this.commandColdReads.set(directory, { expiresAt: Date.now() + 60_000, promise: request });
     const commands = await request;
     const previous = this.commandSnapshots.get(directory);
@@ -96,8 +102,19 @@ export class CatalogCache {
     }
   }
 
-  /** Drains live refreshes. Snapshots stay: requests admitted before the listener closes still read them. */
+  private track<T>(read: Promise<T>): Promise<T> {
+    this.reads.add(read);
+    void read.then(
+      () => this.reads.delete(read),
+      () => this.reads.delete(read),
+    );
+    return read;
+  }
+
+  /** Stops starting reads and waits for every read in flight, so no catalog or command agent outlives shutdown.
+   * Snapshots stay: requests admitted before the listener closes still read them. */
   async dispose(): Promise<void> {
-    await Promise.all(this.pendingRefreshes);
+    this.draining = true;
+    await Promise.allSettled([...this.pendingRefreshes, ...this.reads]);
   }
 }

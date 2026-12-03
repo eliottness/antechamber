@@ -163,8 +163,11 @@ results while retaining adapter-local notices. Branch advancement still requires
 a descendant of the saved selection; a staged revert remains pinned.
 Live RPC-owned history continues to use its event-driven cache.
 
-Restoring a task child loads its retained transcript and computes its own cost
-and token totals before the session is returned or listed. Child costs remain
+A session list (`GET /api/session`, `GET /api/session/:id/children`) returns
+registry rows through `sessions.peek` and does not load history or hydrate
+children (#97). A task child's retained transcript, cost and token totals load
+when that child session is read (`get`, `subagents.restore`) or when its list
+calls for children, not merely because the parent was listed. Child costs remain
 separate from the parent's own spend: OpenChamber sums sessions by `parentID`.
 
 Synthetic compaction markers and summaries never bind to ordinary native
@@ -392,6 +395,15 @@ aborts the active user-shell execution. Probes on 2026-10-13 with
   bash returned `{output: "", cancelled: true, truncated: false}` within
   10 milliseconds. Both observed sleep PIDs were gone after `abort_bash`.
   A cancelled result can omit `exitCode`; the adapter normalizes it to `null`.
+
+2026-12-03: stopping a running user `!` shell sends `abort_bash` and then
+`abort` (`src/sessions.ts` `abort`). When no model turn runs, OmO answers the
+abort without `agent_idle` (native pi probe with extensions off: after the
+shell and the interrupt, `get_state.isStreaming` was false and no `agent_idle`
+arrived), so antechamber marks nothing interrupted: the flag would otherwise stay
+set and mark the next turn interrupted. Stop cancels only what was pending when it was pressed:
+the approvals in `ApprovalBridge.snapshot`/`cancelSnapshot` and the subagent
+calls in `SubagentBridge.openCalls`.
 
 The connector dispatches `abort_bash` for an active shell before ordinary
 `abort`, releases its correlated bash waiter immediately, and emits an error
@@ -697,8 +709,12 @@ when the call settled with `{status: "running", sessionID}` in its metadata
 (`lib/opencode/subagent-run.ts` `readBackgroundSubagentChildID`). The row then
 shows as running while that child session is busy, and is finished by a
 `session.synthetic` report carrying `metadata.source: "subagent"`
-(`readSubagentRun`). The report exists only on the live stream: a reload
-renders the finished card from its own output. If a report lands just before
+(`readSubagentRun`). The live `session.synthetic` report is mirrored into the
+message history: since #113, `GET /api/session/:id/message` inserts each
+finished background subagent's report at its position via
+`subagentReportMessage` (`src/v2.ts`, built in `src/routes-v2-messages.ts`), so
+a reload rebuilds the finished card instead of rendering it only from output.
+If a report lands just before
 the user's next prompt, OpenChamber can name it as the cut of a revert or fork of
 that prompt, and the connector refuses that unknown boundary. The row's Stop
 button first sends a cancellation note to `/synthetic`, which the connector

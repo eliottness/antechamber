@@ -1,5 +1,5 @@
 import { toV2Permission } from "./approvals.js";
-import { HttpError, errorBody, json } from "./http.js";
+import { HttpError, json } from "./http.js";
 import { formQuestionAnswer, questionFormID, toQuestionForm } from "./question-forms.js";
 import { optionalString, questionAnswers } from "./request-body.js";
 import { route, sessionRoute, type SessionContext } from "./route-context.js";
@@ -114,7 +114,10 @@ export const approvalRoutes = [
   ),
   sessionRoute("POST", "/permission/:id/reply", async ({ services, req, sessionId, res }, { id }) => {
     const body = await services.body(req);
-    const decision = optionalString(body, "decision") ?? optionalString(body, "reply");
+    // Both aliases are checked before `decision` wins, so a malformed body settles nothing.
+    const decisionField = optionalString(body, "decision");
+    const replyField = optionalString(body, "reply");
+    const decision = decisionField ?? replyField;
     const message = optionalString(body, "message");
     if (!decision) throw missingPermission(id);
     if (decision !== "once" && decision !== "always" && decision !== "reject") {

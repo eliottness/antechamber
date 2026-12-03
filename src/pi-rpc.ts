@@ -164,6 +164,11 @@ export class PiRpcClient extends EventEmitter {
   private sentSignals = new Set<NodeJS.Signals>();
   private agentActive = false;
   private compacting = false;
+
+  /** A native turn or compaction is running (from its lifecycle events); a user `bash` alone is not. */
+  get working(): boolean {
+    return this.agentActive || this.compacting;
+  }
   private sessionPath: string | undefined;
   /** Wall-clock spawn time; work OmO records before it belongs to an earlier agent process. */
   readonly startedAtMs = Date.now();

@@ -1,6 +1,6 @@
 ---
 name: antechamber-bug-fix
-description: Use when fixing, investigating or reviewing a bug report against antechamber (a blank or wrong OpenChamber transcript, a card drawn wrong, a session that stalls, dies, loses costs or duplicates replies, a fork/revert/compaction/subagent/MCP/shell misbehaving, startup or list slowness). Turns the lessons of the last 50 bug-fix PRs (#40-#114) into a workflow and a trap list.
+description: Use when fixing, investigating or reviewing a bug report against antechamber (a blank or wrong OpenChamber transcript, a card drawn wrong, a session that stalls, dies, loses costs or duplicates replies, a fork/revert/compaction/subagent/MCP/shell misbehaving, startup or list slowness). Turns the lessons of the 50 most recent bug-fix PRs (#41-#114) into a workflow and a trap list.
 ---
 
 # Fixing an antechamber bug
@@ -9,9 +9,12 @@ AGENTS.md "VERIFYING A FIX" is the gate: reproduce on the reported session,
 lock with a test that fails without the fix, show "after" on the same surface,
 put the evidence in the PR, and check what is running after the release. This
 skill adds what the last 50 bug-fix PRs taught about getting there the first
-time. Seven of the 50 were follow-ups, or needed one, because the first fix
-covered one path of several (#71 -> #73, #79 -> #81, #64 -> #66,
-#68 -> #69, #104 -> #111 -> #113, #41 -> #42, #62 -> #63).
+time. The sample is the 50 most recent merged PRs that fix a reported product
+defect, judged by substance rather than title (so #110 counts, test-only and
+perf PRs do not), merged before 2026-12-03: #41 to #114. Several fixes came in
+chains, because the first fix covered one path of several: #71 -> #73,
+#79 -> #81, #64 -> #66, #68 -> #69, #104 -> #111 -> #113, #41 -> #42,
+#62 -> #63, and #53 -> #54, where the fix itself introduced the next bug.
 
 ## 1. Pin the failing surface before reading code
 
@@ -38,16 +41,22 @@ Follow the data in order and stop at the first wrong representation:
 
 ```
 OmO RPC frame / JSONL entry
- -> ManagedSession state            src/sessions.ts, pi-event-translation.ts, session-history.ts, session-tree.ts
+ -> ManagedSession state            src/sessions.ts + session-*.ts, pi-event-translation.ts, session-history.ts, session-tree.ts
  -> registry                        src/session-store.ts
  -> v1 projection (OC* types)       src/types.ts, tool-map.ts
- -> v2 list + v2 SSE                src/v2.ts, routes-v2*.ts
+ -> v2 list + v2 SSE                src/v2.ts, routes-v2-*.ts
  -> OpenChamber's reducer for that version (reference/openchamber clone)
+ -> the extension, for launcher, Graph and Work bugs   extensions/antechamber/src/
 ```
 
+Since v2.1 the session code is split across `sessions.ts` (the facade) and the
+`session-*.ts` collaborators, and the v2 routes across `routes-v2-*.ts` tables;
+`docs/development.md` maps each file. The counts below are from before that
+split.
+
 Where the last 50 fixes landed (PRs touching each file): `src/sessions.ts`
-23, `src/v2.ts` 15, `src/subagents.ts` 10, `src/session-tree.ts`,
-`src/session-store.ts` and `src/routes-v2.ts` 7 each,
+23, `src/v2.ts` 15, `src/subagents.ts` 10, `src/session-store.ts` and
+`src/routes-v2.ts` 7 each, `src/session-tree.ts` 6,
 `src/pi-event-translation.ts` and `src/mcp.ts` 5 each. Renderer bugs usually
 pair `src/v2.ts` with `test/tool-map.test.ts`. Eviction bugs start in
 `src/lifecycle.ts` and `test/lifecycle.test.ts`.
@@ -59,7 +68,8 @@ Answer these in the PR description. Most first-attempt failures skipped one:
 - **Identity**: which ID is canonical (native entry id, toolCallId, adapter
   `msg_*`), and is it stable across live, reload and restart? Batched tool
   calls need their own ids (#90). Task ids need the parent scope (#50).
-  Synthetic rows must never take a native message binding (#40, #87).
+  A live reply's binding must survive a reparse; synthetic rows must never
+  take a native one (#87).
 - **Time**: use the real start, end or delivery time, never the time the
   adapter received the event (#91, #98, #111). Same-millisecond ties need a
   deterministic order.
@@ -88,6 +98,7 @@ Answer these in the PR description. Most first-attempt failures skipped one:
 | Per-row work on a large store | batching cut writes but added per-row clones; lists parsed every transcript; repeated snapshot I/O | #53, #54, #57, #58, #97 |
 | Concurrent processes | two adapters opening the registry; "flaky" was a real WAL and migration race | #102 |
 | Transport limits | inline bytes the RPC cannot carry; oversized history frames; doubled patches over SSE | #44, #46, #109 |
+| One install mode taken for all of them | a folder-installed extension could not find OpenChamber's settings and kept asking for a launcher already selected; the OpenChamber upgrade-gate fix had to be checked under both launchers | #110, #70 |
 
 ## 5. Make the fixture fail for the production reason
 
@@ -128,6 +139,8 @@ Tick each row that applies, and say in the PR which ones were not run:
 - [ ] subagent children: running, finished, archived, deleted and orphaned
 - [ ] a second writer: another OmO client or another adapter process
 - [ ] legacy or missing fields in the stored data
+- [ ] each install mode the bug can reach: extension from the git URL, folder
+      install, npm global (#110, #70)
 
 A shared helper patched in one place does not count as validating another
 entry point through it (#68).

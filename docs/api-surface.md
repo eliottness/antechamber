@@ -5,8 +5,11 @@ Supported frontend: **OpenChamber 2.3.2+**. The caller audit uses the 2.3.2 and
 `@opencode/client` `/api/*` contract; unprefixed routes listed here remain
 only for verified compatibility probes or uncertain callers.
 
-The HTTP inventory below is maintained against `src/routes-v1.ts`,
-`src/routes-v2.ts`, `src/misc-routes.ts`, and `src/server.ts`. Each row gives
+The HTTP inventory below is maintained against the route tables: `src/router.ts`,
+`src/routes-v1.ts`, the `src/routes-v2.ts` assembler plus the concern tables
+`src/routes-v2-{catalog,workspace,sessions,turns,messages,approvals}.ts`, the
+separately dispatched `src/routes-work-status.ts` handler, `src/misc-routes.ts`,
+and `src/server.ts`. Each row gives
 the successful status and response shape; resource-dependent 4xx responses
 are called out where they are part of the contract. JSON is returned unless a
 row says `204`, `SSE`, or `WebSocket`. Requests also pass through the shared
@@ -224,10 +227,11 @@ answers return 400. The v2 stream emits `form.created` with `{form}`,
 `form.replied` with `{id, sessionID, answer}`, and `form.cancelled` with
 `{id, sessionID}`. It does not emit legacy `question.v2.*` events.
 
-Forms use stable `frm_` IDs, canonical native question IDs as field keys,
-string or multiselect fields with custom options, and an optional reserved
-`comment` field for structured requests. Metadata carries the native request
-ID, `waitForAnswer`, deadline, and any received draft. Legacy dialogs also
+Forms use stable `frm_` IDs, canonical native question IDs as field keys, and
+string or multiselect fields with custom options. There is no reserved `comment`
+field (PR #45: OpenChamber's form dock only enables Submit when every field has a
+value), but a reply that still carries a `comment` key is accepted. Metadata
+carries the native request ID, `waitForAnswer`, deadline, and any received draft. Legacy dialogs also
 appear as forms, with their original native label/value response contract.
 Stock OpenChamber 2.x treats forms as blocking UI requests; metadata alone
 does not make it label a nonblocking native question as "answer later".

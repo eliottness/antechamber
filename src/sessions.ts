@@ -583,21 +583,17 @@ export class SessionManager {
     const s = this.get(sessionId);
     if (!s) return false;
     s.abortRequests = (s.abortRequests ?? 0) + 1;
-    const shell = s.cancelShell;
-    if (shell !== undefined) {
-      // A user shell is the only work: the conversation queue admits no turn beside it. A plain abort does not stop
-      // bash, so abort_bash goes first. No model turn ran, so nothing is marked interrupted (OmO sends no agent_idle
-      // to clear it) and no turn state is cleaned up: the next queued turn can start as soon as the shell stops, and
-      // that cleanup would cancel its permission requests.
-      shell();
-      if (s.pi !== undefined) {
-        const response = await s.pi.command({ type: "abort", awaitIdle: true });
-        if (!response.success) throw new Error(response.error ?? "pi abort failed");
-      }
-      return true;
-    }
+    // Stop owns what is pending now. Once a user shell stops, the next queued turn can start while this abort is
+    // still being answered; its permission requests and task calls are not this Stop's to cancel.
+    const approvals = s.approvals?.snapshot();
+    const calls = this.subagents.openCalls(sessionId);
+    // A plain abort does not stop user bash, so abort_bash goes first.
+    const shellOnly = s.cancelShell !== undefined && s.pi?.working !== true;
+    s.cancelShell?.();
     if (s.pi !== undefined) {
-      if (s.status.type !== "idle") s.interruptRequested = true;
+      // A user shell alone sets the session busy, but no model turn ran and OmO sends no agent_idle to clear the
+      // flag: it would mark the next turn interrupted.
+      if (s.status.type !== "idle" && !shellOnly) s.interruptRequested = true;
       try {
         // OmO answers a plain abort before the turn stops; OpenChamber stages a revert (or forks) as soon as the
         // interrupt answers, so wait for agent_idle (sent ahead of this answer) up to OmO's default grace.
@@ -608,9 +604,9 @@ export class SessionManager {
         throw error;
       }
     }
-    s.approvals?.cancelAll();
+    if (approvals !== undefined) s.approvals?.cancelSnapshot(approvals);
     // Background tasks outlive an abort; OmO itself cancels the ones the turn was waiting on.
-    this.subagents.finishCalls(sessionId, true);
+    this.subagents.finishCalls(sessionId, true, calls);
     return true;
   }
 

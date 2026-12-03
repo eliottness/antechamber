@@ -28,7 +28,7 @@ Published package = `dist/` + `bin/` shims + the built antechamber extension; th
 ## WHERE TO LOOK
 | Task | Location | Notes |
 |------|----------|-------|
-| Fixing or reviewing a bug report | `.agents/skills/antechamber-bug-fix/SKILL.md` | workflow and trap list distilled from bug-fix PRs #40-#114 |
+| Fixing or reviewing a bug report | `.agents/skills/antechamber-bug-fix/SKILL.md` | workflow and trap list distilled from the 50 most recent bug-fix PRs (#41-#114) |
 | Which OpenCode routes exist/are called | `docs/api-surface.md` | consumer-driven contract; update with route changes |
 | Env vars and defaults | `docs/configuration.md` | update in the same change as any env var |
 | Why fork/revert/shutdown work as they do | `docs/architecture.md` | evidence-backed OmO protocol notes |

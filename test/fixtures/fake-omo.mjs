@@ -16,6 +16,9 @@ const ignoring = process.argv.includes("--ignore-term");
 const requireGroup = process.argv.includes("--require-group");
 let stopping = false;
 let bashRun;
+// `fixture_hold_abort` holds the next abort reply until `fixture_release_abort`.
+let holdAbort = false;
+let heldAbort;
 // A pending-* prompt leaves its turn running until finish_pending_turn or abort.
 let turnRunning = false;
 // A plain abort's quiesce (agent_end, agent_idle) that has not been sent yet.
@@ -321,6 +324,11 @@ input.on("line", (line) => {
     send({ type: "agent_end" });
     send({ type: "agent_idle" });
   }
+  if (command.type === "fixture_hold_abort") holdAbort = true;
+  if (command.type === "fixture_release_abort" && heldAbort !== undefined) {
+    send({ type: "response", id: heldAbort.id, command: "abort", success: true, data: {} });
+    heldAbort = undefined;
+  }
   if (command.type === "abort") {
     // With `awaitIdle` the answer waits for the turn to stop, so `agent_idle` goes out first.
     if (turnRunning && command.awaitIdle !== true) quiesceHeld = true;
@@ -329,6 +337,15 @@ input.on("line", (line) => {
       send({ type: "agent_idle" });
     }
     turnRunning = false;
+    if (holdAbort) {
+      // The reply waits for `fixture_release_abort`, once a cancelled bash has really closed.
+      holdAbort = false;
+      heldAbort = command;
+      const held = () => send({ type: "fixture_abort_held" });
+      if (bashRun?.cancelled) bashRun.proc.once("close", held);
+      else held();
+      return;
+    }
   }
   send({ type: "response", id: command.id, command: command.type, success: true, data });
 });

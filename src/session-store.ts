@@ -27,7 +27,6 @@ import {
   renameSync,
   statSync,
 } from "node:fs";
-import { homedir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync, type SQLInputValue } from "node:sqlite";
 import { piAgentDir } from "./agent-dir.js";

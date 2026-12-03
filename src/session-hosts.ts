@@ -44,6 +44,8 @@ export interface DarwinHostDependencies {
   readonly realpath: (path: string) => string;
   readonly signal: (pid: number, signal: NodeJS.Signals) => void;
   readonly delay: (ms: number) => Promise<void>;
+  /** Monotonic milliseconds, so the grace period also counts the time each process-table scan takes. */
+  readonly now: () => number;
   readonly graceMs: number;
   readonly pollMs: number;
 }
@@ -115,6 +117,7 @@ export function createDarwinHostStopper(
     realpath: overrides.realpath ?? realpathSync,
     signal: overrides.signal ?? signalHost,
     delay: overrides.delay ?? ((ms) => new Promise((resolve) => setTimeout(resolve, ms))),
+    now: overrides.now ?? (() => performance.now()),
     graceMs: overrides.graceMs ?? HOST_TERM_GRACE_MS,
     pollMs: overrides.pollMs ?? HOST_POLL_MS,
   };
@@ -152,9 +155,12 @@ export function createDarwinHostStopper(
     };
     for (const signal of ["SIGTERM", "SIGKILL"] as const) {
       for (const pid of await survivors()) deps.signal(pid, signal);
-      for (let waited = 0; waited < deps.graceMs; waited += deps.pollMs) {
+      // A scan on a busy Mac can take seconds; counting only the polls would stretch the grace period many times over.
+      for (let waited = 0; waited < deps.graceMs; ) {
         await deps.delay(deps.pollMs);
+        const scanStarted = deps.now();
         if ((await survivors()).length === 0) return;
+        waited += deps.pollMs + (deps.now() - scanStarted);
       }
     }
     throw new Error(`private OmO hosts survived shutdown: ${(await survivors()).join(", ")}`);

@@ -95,6 +95,28 @@ test("a catalog read admitted while stopping reuses the snapshot instead of star
   assert.equal(await cache.catalog(), snapshot);
 });
 
+test("a draining catalog cache starts no read and waits for the reads in flight", async () => {
+  const cache = new CatalogCache(
+    "/nowhere",
+    () => undefined,
+    () => undefined,
+  );
+  const inFlight = Promise.withResolvers<void>();
+  cache["track"](inFlight.promise);
+  let drained = false;
+  const disposing = cache.dispose().then(() => {
+    drained = true;
+  });
+  // A cold catalog or first command read would spawn an agent; while draining both answer from what is known.
+  assert.deepEqual(await cache.catalog(), { providers: [], defaults: {} });
+  assert.deepEqual(await cache.commands("/nowhere"), []);
+  assert.equal(cache["reads"].size, 1, "draining reads must not start a new agent read");
+  assert.equal(drained, false, "dispose must wait for the read already in flight");
+  inFlight.resolve();
+  await disposing;
+  assert.equal(drained, true);
+});
+
 test("a pending Git HEAD lookup cannot allocate a watcher after stopping", { timeout: 5_000 }, async (t) => {
   const { root, server, watches, stop } = await branchServer(t);
   const lookup = server["branches"]["watchBranch"](root);

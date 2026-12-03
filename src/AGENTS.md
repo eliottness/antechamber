@@ -2,7 +2,7 @@
 
 ## OVERVIEW
 The only code compiled to `dist/` (`tsconfig.json` rootDir). It is flat by concern, and `commands/` is the only nested directory.
-This file exists because `src` scores 14: 37 files and the repo's highest export density and import centrality. It is also a distinct runtime domain.
+This file exists because `src` scores 14: 73 files and the repo's highest export density and import centrality. It is also a distinct runtime domain.
 
 ## REQUEST FLOW
 ```
@@ -69,7 +69,8 @@ cli.ts (parseArgs, lazy import per command; no command framework)
 - `types.ts` holds the OpenCode v1 types (`OC*`). `v2.ts` owns the `V2*` translation shapes; `catalog.ts` has local `OCv2Model` and `OCv2Provider` interfaces. Do not mix these contracts.
 - Domain errors (`ApprovalInputError`, `UpstreamProtocolError`, `VcsError`, `FileWatchError`, `WorkStatusError`, `URIError`) are mapped once in `http.ts` to `{name, data: {message}}`; an `HttpError` carries its own status and name. Anything else becomes `UnknownError` 500. The legacy per-operation policies are applied with `withHttpPolicy` around that one call: fork/revert (any failure is 400 `SessionTreeError`), model selection (`unknown session:` is 404) and `/api/shell` (a `WorkStatusError` is `NotFoundError` or `UnsupportedError`, not the work-status name).
 - Debug logging uses `debugLog` (`misc-routes.ts`), gated on `ANTECHAMBER_DEBUG`. The log file is mode 0600, and logging latches off after the first write failure.
-- Unsupported capabilities (MCP, OAuth, skills, LSP, formatter) are stubs in `misc-routes.ts`.
+- MCP is implemented in `mcp.ts` (v1 `/mcp*` in `routes-v1.ts`, v2 `/api/mcp` and integrations in `routes-v2-catalog.ts`).
+  Remaining unsupported capabilities return 400 from their route tables: OAuth and integration connects in `routes-v2-catalog.ts`, skills and formatter as empty-array stubs in `routes-v1.ts` (`/skill`, `/formatter`) and `routes-v2-catalog.ts` (`/api/skill`). `misc-routes.ts` now holds only the file helpers and `debugLog`.
   Unsupported called capabilities return 400; never fabricate a successful mutation.
 - Env-dependent functions take `env = process.env` and `home = homedir()` parameters so tests can inject them.
 
