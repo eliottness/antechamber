@@ -7,6 +7,10 @@ and this project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [2.0.23] - 2026-12-03
+
+- fix(compaction): show a compaction to v2 clients only as its record (#114)
+
 ## [2.0.22] - 2026-11-30
 
 ### Fixed
