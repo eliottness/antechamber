@@ -117,6 +117,12 @@ test("a branch read while shutdown disposes text generation answers the cached b
   try {
     // Shutdown has begun but still waits on text generation: no Git read, and the known branch, as in v2.0.24.
     assert.deepEqual(await vcs(), { provider: "git", branch: { current: "main" } });
+    // A repository never read before gets no branch: reading it would mean running Git during shutdown.
+    const cold = mkdtempSync(join(tmpdir(), "antechamber-branch-cold-"));
+    t.after(() => rmSync(cold, { recursive: true, force: true }));
+    execFileSync("git", ["init", "-q", "-b", "cold"], { cwd: cold });
+    const coldRead = await fetch(`${server.url}/api/vcs?directory=${encodeURIComponent(cold)}`);
+    assert.deepEqual(((await coldRead.json()) as { data: unknown }).data, { provider: "git", branch: {} });
   } finally {
     generation.resolve();
     await stopping;

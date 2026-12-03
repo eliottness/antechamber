@@ -163,13 +163,15 @@ results while retaining adapter-local notices. Branch advancement still requires
 a descendant of the saved selection; a staged revert remains pinned.
 Live RPC-owned history continues to use its event-driven cache.
 
-A session list (`GET /api/session`, including `?parentID=` for a parent's children, and v1
-`GET /session/:id/children`) returns
-registry rows through `sessions.peek` and does not load history or hydrate
-children (#97). A task child's retained transcript, cost and token totals load
-when that child session is read (`get`, `subagents.restore`) or when its list
-calls for children, not merely because the parent was listed. Child costs remain
-separate from the parent's own spend: OpenChamber sums sessions by `parentID`.
+The v2 session list (`GET /api/session`, including `?parentID=` for a parent's
+children) returns registry rows through `sessions.peek` and does not load
+history or hydrate children (#97). Those rows and a child's
+`GET /api/session/:id` report the cost saved in the registry. The v1
+`GET /session/:id/children` loads the parent's history to list them. A task
+child's retained transcript and archived cost load only when its own messages
+are read (`GET /api/session/:id/message`); its next GET then reports that cost
+(review of PR #116, the same on v2.0.24). Child costs remain separate from the
+parent's own spend: OpenChamber sums sessions by `parentID`.
 
 Synthetic compaction markers and summaries never bind to ordinary native
 messages. History reconstruction removes legacy bindings for these reserved IDs
