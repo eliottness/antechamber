@@ -2,6 +2,17 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { defineRoute, dispatch } from "../src/router.js";
 
+test("a handler cannot ask for a path param its pattern does not declare", () => {
+  const route = defineRoute<string[]>();
+  // These fail to typecheck (npm run typecheck) unless handler params are checked against the pattern.
+  // @ts-expect-error `/fixed` declares no `sessionId`
+  route("GET", "/fixed", (_out, params: { sessionId: string }) => void params);
+  // @ts-expect-error `/:org` declares `org`, not `missing`
+  route("GET", "/:org", (_out, params: { org: string; missing: string }) => void params);
+  const ok = route("GET", "/:org/x", (out, { org }) => void out.push(org));
+  assert.equal(ok.pattern, "/:org/x");
+});
+
 test("ordered matches decode captured segments once, without consuming unrelated or nested paths", async () => {
   const route = defineRoute<string[]>();
   const hits: string[] = [];

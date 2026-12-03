@@ -30,8 +30,8 @@ One line per module in `src/`:
 | `route-services.ts` | Shared route service contract, model parsing, async prompt admission, and compatibility version |
 | `routes-v1.ts` | OpenCode v1 compatibility routes (route table) |
 | `routes-v2.ts` | Assembles the OpenCode v2 `/api/*` route table; resolves the session before its sub-routes |
-| `routes-v2-catalog.ts` | v2 info, location, config, provider, model, agent, command, skill, plugin, credential, integration and MCP (backed by `mcp.ts`) |
-| `routes-v2-workspace.ts` | v2 text generation (`/api/experimental/generate`), shells, file search and watch, VCS, projects, debug location, web search, usage stubs |
+| `routes-v2-catalog.ts` | v2 info, location, config, provider, model, agent, command, skill, plugin, credential, integration, MCP (backed by `mcp.ts`), debug location, web search and usage-limit stubs |
+| `routes-v2-workspace.ts` | v2 text generation (`/api/experimental/generate`), shells, file search and watch, VCS, projects |
 | `routes-v2-sessions.ts` | v2 session collection (list paging, create, active), per-session read/update/delete/view/todo, fork/revert, agent/model, and diff |
 | `routes-v2-turns.ts` | v2 prompt, context, command, shell, compact, share, synthetic and interrupt |
 | `routes-v2-messages.ts` | v2 message timeline (compaction records, idle boundaries, subagent reports), single message, inbox |

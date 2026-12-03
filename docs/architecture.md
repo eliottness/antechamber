@@ -402,8 +402,11 @@ aborts the active user-shell execution. Probes on 2026-10-13 with
 
 2026-12-03: Stop on a running user `!` shell sends the turn's `abort`
 (`awaitIdle`), then `abort_bash`, then cancels the pending approvals and task
-calls (`src/sessions.ts` `abort`, unchanged since v2.0.24). The shell holds the
-conversation queue until it ends, so no later turn starts before that cleanup.
+calls (`src/sessions.ts` `abort`, unchanged since v2.0.24). While the shell is
+still running it holds the conversation queue, so no later turn starts before
+that cleanup. If the shell ends on its own while the abort answer is delayed,
+a newer command can start first, and the old Stop's cleanup then cancels that
+command's form (seen on v2.0.24 and v2.1 alike; a follow-up).
 Known issue: when only a user shell ran, OmO answers the abort without
 `agent_idle` (native pi probe with extensions off), so the interrupt flag stays
 set and the next turn is reported interrupted. Review of PR #116 tried four ways
