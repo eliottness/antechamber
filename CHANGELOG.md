@@ -7,6 +7,12 @@ and this project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Fixed
+
+- A subagent whose transcript appears after its session was first shown no longer keeps the "Full transcript is
+  unavailable" placeholder and a second copy of its prompt above the real transcript. antechamber now removes the
+  placeholder messages from OpenChamber when the transcript replaces them.
+
 ## [2.0.23] - 2026-12-03
 
 - fix(compaction): show a compaction to v2 clients only as its record (#114)
