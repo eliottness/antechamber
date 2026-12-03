@@ -7,6 +7,8 @@ and this project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [2.0.24] - 2026-12-03
+
 ### Fixed
 
 - A subagent whose transcript appears after its session was first shown no longer keeps the "Full transcript is
