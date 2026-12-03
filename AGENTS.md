@@ -20,6 +20,7 @@ antechamber/
 ├── contrib/   # live-agent smokes/probes, cost tokens, not in CI -> contrib/AGENTS.md
 ├── bin/       # opencode-antechamber: OpenChamber launcher shim (serve, --version, upgrade); opencode-pi = deprecated alias
 ├── extensions/antechamber/ # the OpenChamber 2.x extension: runtime launcher, OmO Graph panel, OmO Work section, tool headers -> its README.md
+├── .agents/skills/ # project skills OmO loads in a trusted checkout (antechamber-bug-fix)
 └── docs/      # architecture, api-surface (route contract), configuration (env), backends/omo.md
 ```
 Published package = `dist/` + `bin/` shims + the built antechamber extension; the `antechamber` bin maps to `dist/cli.js`. There is no library `exports` field.
@@ -27,6 +28,7 @@ Published package = `dist/` + `bin/` shims + the built antechamber extension; th
 ## WHERE TO LOOK
 | Task | Location | Notes |
 |------|----------|-------|
+| Fixing or reviewing a bug report | `.agents/skills/antechamber-bug-fix/SKILL.md` | workflow and trap list distilled from bug-fix PRs #40-#114 |
 | Which OpenCode routes exist/are called | `docs/api-surface.md` | consumer-driven contract; update with route changes |
 | Env vars and defaults | `docs/configuration.md` | update in the same change as any env var |
 | Why fork/revert/shutdown work as they do | `docs/architecture.md` | evidence-backed OmO protocol notes |
@@ -67,7 +69,7 @@ Green hermetic tests are not proof that a user-reported bug is fixed. Fixes for 
 the fake agent only does what we coded (`turn-omo.mjs` never cancelled a compaction or connected MCP late), the test data was tiny (3 messages vs. turns longer than 190), and a known-bad real-surface case was written off as acceptable.
 A fourth reason: the user's OpenChamber was still running an older adapter.
 
-For every bug report:
+For every bug report (the `antechamber-bug-fix` skill in `.agents/skills/` expands each step with the traps past fixes hit):
 1. **Reproduce on the reported session before changing code.** Use its ID, through the real surface (OpenChamber UI, or its HTTP API through the OpenChamber proxy), on a copy of the real data. A fix with no failing "before" has not been shown to fix anything.
 2. **Lock it with a hermetic test that fails without the fix.** Disable the fix once and watch the test fail. When the bug depends on OmO behaving differently from the fake agent, first teach the fixture that behavior (cite the OmO bundle file or log line), then test against it.
 3. **Show "after" on the same surface.** UI-visible bugs (transcript, cards, layout) need `npm run build && npm run replay -- --session <id>` before the fix and after it, plus a full `npm run replay` with no new FAIL before the PR. Never accept a degraded case (a button to tap, a partial render) as fixed; it is the next bug report.
