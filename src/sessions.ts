@@ -7,7 +7,7 @@ import { unlinkSync } from "node:fs";
 import { getAgentName, getExposedAgentNames } from "./agent-name.js";
 import { ApprovalBridge, extensionUiRequestFrom, type PendingPermission, type PendingQuestion } from "./approvals.js";
 import { ConversationQueue } from "./conversation-queue.js";
-import { errorMessage } from "./guards.js";
+import { errorMessage, isRecord } from "./guards.js";
 import { RequestBodyError } from "./http.js";
 import { SessionLifecycle, type LifecycleOptions } from "./lifecycle.js";
 import type { EventSink, ManagedSession } from "./managed-session.js";
@@ -584,15 +584,17 @@ export class SessionManager {
     if (!s) return false;
     s.abortRequests = (s.abortRequests ?? 0) + 1;
     if (s.pi !== undefined) {
-      // A user shell alone sets the session busy, but no model turn runs and OmO sends no agent_idle to clear the
-      // flag (native pi probe 2026-12-03): it would mark the next turn interrupted.
-      const shellOnly = s.cancelShell !== undefined && !s.pi.working;
-      if (s.status.type !== "idle" && !shellOnly) s.interruptRequested = true;
+      if (s.status.type !== "idle") s.interruptRequested = true;
       try {
         // OmO answers a plain abort before the turn stops; OpenChamber stages a revert (or forks) as soon as the
         // interrupt answers, so wait for agent_idle (sent ahead of this answer) up to OmO's default grace.
         const response = await s.pi.command({ type: "abort", awaitIdle: true });
         if (!response.success) throw new Error(response.error ?? "pi abort failed");
+        // A stopped turn's agent_idle arrives ahead of this answer and consumes the flag. Still set, with nothing
+        // running and no `idle: false` receipt, means no turn ran (a user shell alone, for which OmO sends no
+        // agent_idle: native pi probe 2026-12-03); left set, it would mark the next turn interrupted.
+        const receipt = isRecord(response.data) ? response.data : undefined;
+        if (s.interruptRequested && !s.pi.working && receipt?.idle !== false) delete s.interruptRequested;
       } catch (error) {
         delete s.interruptRequested;
         throw error;

@@ -88,7 +88,8 @@ export class CatalogCache {
     const cold = this.commandColdReads.get(directory);
     if (pi === undefined && cold !== undefined && Date.now() < cold.expiresAt) return cold.promise;
     if (this.draining) {
-      const known = cold?.promise ?? this.commandSnapshots.get(directory);
+      // The last good list first: an expired cold read may hold a failed refresh.
+      const known = this.commandSnapshots.get(directory) ?? cold?.promise;
       if (known === undefined) throw shuttingDown();
       return known;
     }

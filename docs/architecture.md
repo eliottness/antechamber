@@ -403,9 +403,12 @@ calls (`src/sessions.ts` `abort`). The shell holds the conversation queue until
 it ends, so no later turn starts before that cleanup. When no model turn runs,
 OmO answers the abort without `agent_idle` (native pi probe with extensions
 off: after the shell and the interrupt, `get_state.isStreaming` was false and no
-`agent_idle` arrived), so antechamber does not mark the session interrupted
-when only a shell ran (`PiRpcClient.working`): the flag would otherwise stay set
-and mark the next turn interrupted. Sending `abort_bash` first, which would
+`agent_idle` arrived). A stopped turn's `agent_idle` arrives ahead of the abort
+answer and consumes the interrupt flag, so antechamber clears a flag still set
+when the answer arrives, nothing runs (`PiRpcClient.working`) and the receipt
+does not say `idle: false`: left set, it would mark the next turn interrupted.
+Judging this before the abort was tried and dropped: a turn whose `agent_start`
+had not reached the adapter yet looked like a shell alone. Sending `abort_bash` first, which would
 release the queue early, was tried for v2.1 and reverted: the next turn could
 then start before Stop's cleanup, which cancelled its permission requests.
 

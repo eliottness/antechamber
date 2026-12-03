@@ -10,6 +10,7 @@ import test, { type TestContext } from "node:test";
 import type { Catalog } from "../src/catalog.js";
 import { CatalogCache } from "../src/catalog-cache.js";
 import { HttpError } from "../src/http.js";
+import type { PiRpcClient } from "../src/pi-rpc.js";
 import { AdapterServer } from "../src/server.js";
 import { SessionManager } from "../src/sessions.js";
 
@@ -130,6 +131,32 @@ test("a draining catalog cache waits for its agent reads, starts none, and never
   await disposing;
   assert.equal(drained, true);
   assert.equal(await first, catalog);
+});
+
+test("a draining command read answers with the last good list, not a failed refresh", async () => {
+  let fail = false;
+  let live: PiRpcClient | undefined;
+  const cache = new CatalogCache(
+    "/nowhere",
+    () => live,
+    () => undefined,
+    {
+      catalog: async () => ({ providers: [], defaults: {} }),
+      commands: async () => {
+        if (fail) throw new Error("transient get_commands failure");
+        return [{ name: "fixture", description: "", template: "" as const }];
+      },
+    },
+  );
+  const good = await cache.commands("/nowhere");
+  // The cold read expires and its refresh fails; that failure is now the cached cold read.
+  cache["commandColdReads"].set("/nowhere", { expiresAt: 0, promise: Promise.resolve(good) });
+  fail = true;
+  await assert.rejects(cache.commands("/nowhere"), /transient get_commands failure/);
+  // A session's agent is available again when shutdown starts, so the cold cache is not consulted first.
+  live = {} as PiRpcClient;
+  await cache.dispose();
+  assert.deepEqual(await cache.commands("/nowhere"), good);
 });
 
 test("a pending Git HEAD lookup cannot allocate a watcher after stopping", { timeout: 5_000 }, async (t) => {
