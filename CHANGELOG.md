@@ -7,6 +7,8 @@ and this project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [2.1.0] - 2026-12-03
+
 ### Added
 
 - An `antechamber-bug-fix` skill in `.agents/skills/`, which OmO loads in a trusted checkout. It turns the lessons of
