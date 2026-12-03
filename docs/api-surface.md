@@ -274,7 +274,9 @@ When a session is announced with saved usage, `session.created` is followed
 by `session.usage.updated` with its own cumulative cost and tokens.
 
 V2 also projects staged/cleared/committed revert events, compaction
-started/ended/failed events, `shell.created` / `shell.exited` for OmO
+started/ended/failed events (a compaction's v1 `/compact` turn and summary
+reply are not announced as a prompt or step: v2 has only the `compaction`
+record, as in the message list), `shell.created` / `shell.exited` for OmO
 background work, permission events,
 question forms, session ancestry/metadata, and text/reasoning deltas. Other
 OpenCode events with no adapter source are not emitted. A user `!` shell is

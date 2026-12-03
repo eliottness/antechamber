@@ -563,11 +563,20 @@ export class V2EventTranslator {
    * conversation in OpenChamber 2.8 (see `subagentReportMessage`).
    */
   private reports = new Map<string, Map<string, string | undefined>>();
+  /**
+   * Compaction summary replies (`summary: true`), whose parts are not forwarded. v2 shows a compaction as one
+   * `compaction` record (the `session.compaction.*` frames and the list item), and the list omits the v1 `/compact`
+   * turn and its reply. OpenChamber 2.8 keeps a message it learned from events but cannot find in the list beside the
+   * listed ones, so forwarding them drew an extra summary reply that could stay below newer messages.
+   */
+  private summaries = new Map<string, Set<string>>();
 
   translate(directory: string, ev: OCEvent): V2Envelope[] {
     switch (ev.type) {
       case "session.inbox.enqueued":
-      case "session.inbox.delivered": {
+      case "session.inbox.delivered":
+      case "session.compaction.started":
+      case "session.compaction.ended": {
         const { created, ...data } = ev.properties;
         return [this.frame(directory, ev.type, data, created)];
       }
@@ -579,9 +588,7 @@ export class V2EventTranslator {
       case "session.revert.staged":
       case "session.revert.cleared":
       case "session.revert.committed":
-      case "session.compaction.started":
       case "session.compaction.delta":
-      case "session.compaction.ended":
       case "session.compaction.failed":
       case "shell.created":
       case "shell.exited":
@@ -632,6 +639,7 @@ export class V2EventTranslator {
         const info = ev.properties.info;
         this.sessions.delete(info.id);
         this.reports.delete(info.id);
+        this.summaries.delete(info.id);
         return [this.frame(directory, "session.deleted", { sessionID: info.id })];
       }
       case "session.status":
@@ -745,6 +753,8 @@ export class V2EventTranslator {
     const st = this.state(sessionID);
     if (status.type === "busy" && !st.executionStarted) {
       st.executionStarted = true;
+      // A history reload while idle re-announces finished replies; the last one must not decide this outcome.
+      if (st.step?.ended) delete st.step;
       frames.push(this.frame(directory, "session.execution.started", { sessionID }));
     }
     return frames;
@@ -752,6 +762,12 @@ export class V2EventTranslator {
 
   private onMessageUpdated(directory: string, info: OCMessageWithParts["info"]): V2Envelope[] {
     if (info.role === "user") return []; // the UI inserts user messages optimistically
+    if (info.summary === true) {
+      let summaries = this.summaries.get(info.sessionID);
+      if (summaries === undefined) this.summaries.set(info.sessionID, (summaries = new Set()));
+      summaries.add(info.id);
+      return [];
+    }
     const st = this.state(info.sessionID);
     const frames: V2Envelope[] = [];
     const isNew = st.step === undefined || st.step.messageID !== info.id;
@@ -838,17 +854,13 @@ export class V2EventTranslator {
   }
 
   private onPartUpdated(directory: string, part: OCPart, delta?: string): V2Envelope[] {
-    if (part.type === "file" || part.type === "agent") return [];
-    if (part.type === "compaction")
-      // Like shell turns, the server creates this user turn; there is no optimistic prompt.
-      return [
-        this.frame(directory, "session.prompted", {
-          sessionID: part.sessionID,
-          messageID: part.messageID,
-          prompt: { text: "/compact" },
-          delivery: "queue",
-        }),
-      ];
+    if (
+      part.type === "file" ||
+      part.type === "agent" ||
+      part.type === "compaction" ||
+      this.summaries.get(part.sessionID)?.has(part.messageID)
+    )
+      return [];
     return part.type === "tool" ? this.onToolPart(directory, part) : this.onTextPart(directory, part, delta);
   }
 

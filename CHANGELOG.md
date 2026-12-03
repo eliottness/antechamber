@@ -18,6 +18,11 @@ and this project uses [Semantic Versioning](https://semver.org/).
 - Finished background subagents no longer pile up as "Subagent finished" rows at the end of the conversation. Their
   reports are now kept in the message history where each child ended, and a history reload (after a compaction, for
   example) no longer sends the reports of tasks that ended long before.
+- A compaction's summary no longer shows up in OpenChamber 2.8 as an extra assistant reply, which could stay below
+  newer messages. The live events announced the compaction's `/compact` turn and summary reply as ordinary messages
+  that the message list never holds, so OpenChamber kept the reply beside the listed messages. The compaction now
+  reaches v2 clients only as its `compaction` record, as the list shows it, including a compaction a running subagent
+  writes. A manual compaction after a failed turn no longer reports that turn's failure.
 
 ## [2.0.21] - 2026-11-30
 

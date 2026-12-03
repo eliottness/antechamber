@@ -16,7 +16,7 @@ import {
 import { basename, dirname, join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { piAgentDir } from "./agent-dir.js";
-import { syncSessionCost } from "./pi-event-translation.js";
+import { compactionRecord, syncSessionCost } from "./pi-event-translation.js";
 import { ocIdFor, SessionPersistenceError, SessionStore, sessionUsageEntry } from "./session-store.js";
 import type { ManagedSession } from "./sessions.js";
 import { type EvalAgent, mapTool, resultText, type ToolResult, toolMappers } from "./tool-map.js";
@@ -552,12 +552,16 @@ interface Child {
   recordPath: string | undefined;
   watchers: Map<string, FSWatcher>;
   loaded: boolean;
+  /** Whether a native transcript (not the fallback) was read, even one holding only its header. */
+  transcriptRead: boolean;
   live: boolean;
 }
 
 interface RefreshState {
   previousMessages: OCMessageWithParts[];
   previousStatus: ManagedSession["status"]["type"];
+  /** Whether a native transcript was read before this refresh; what a first read finds is history, not news. */
+  transcriptRead: boolean;
   running: boolean;
   costChanged: boolean;
   updatedParts: OCToolPart[];
@@ -756,6 +760,7 @@ export class SubagentBridge {
       livePath: undefined,
       recordPath: undefined,
       loaded: false,
+      transcriptRead: false,
       live: false,
     };
     this.children.set(session.info.id, child);
@@ -946,6 +951,7 @@ export class SubagentBridge {
     const state: RefreshState = {
       previousMessages: child.session.messages ?? [],
       previousStatus: child.session.status.type,
+      transcriptRead: child.transcriptRead,
       running,
       costChanged:
         hydrate || running || child.loaded
@@ -1038,6 +1044,7 @@ export class SubagentBridge {
       child.session.messages = this.fallback(child);
     }
     child.loaded = true;
+    child.transcriptRead = raw !== undefined;
     // Each child reports only its own spend; OpenChamber sums the subtree by parentID.
     return syncSessionCost(child.session);
   }
@@ -1069,24 +1076,40 @@ export class SubagentBridge {
   }
 
   private publishRefresh(child: Child, state: RefreshState, publish: boolean): void {
+    const directory = child.session.info.directory;
+    const sessionID = child.session.info.id;
+    const status = () =>
+      this.emit(directory, { type: "session.status", properties: { sessionID, status: child.session.status } });
+    const changed = state.previousStatus !== child.session.status.type;
+    // As for a root turn, the execution starts before the steps it runs, so v2 judges its outcome by them.
+    if (changed && state.running) status();
     if (publish) {
       const before = new Map(state.previousMessages.map((message) => [message.info.id, JSON.stringify(message)]));
-      for (const message of child.session.messages ?? []) {
+      const messages = child.session.messages ?? [];
+      for (const [index, message] of messages.entries()) {
         if (before.get(message.info.id) === JSON.stringify(message)) continue;
-        this.emit(child.session.info.directory, { type: "message.updated", properties: { info: message.info } });
+        this.emit(directory, { type: "message.updated", properties: { info: message.info } });
         for (const part of message.parts) this.emitPart(child.session, part);
+        // v2 shows a compaction only as its record; announce one the child wrote after its transcript was read.
+        const record =
+          state.transcriptRead && !before.has(message.info.id)
+            ? compactionRecord(child.session, messages, index)
+            : undefined;
+        if (record === undefined) continue;
+        const { id: inputID, reason, summary: text, time } = record;
+        this.emit(directory, {
+          type: "session.compaction.started",
+          properties: { sessionID, inputID, reason, created: time.created },
+        });
+        this.emit(directory, {
+          type: "session.compaction.ended",
+          properties: { sessionID, inputID, reason, text, recent: "", created: time.created },
+        });
       }
     }
-    if (state.previousStatus !== child.session.status.type) {
-      this.emit(child.session.info.directory, {
-        type: "session.status",
-        properties: { sessionID: child.session.info.id, status: child.session.status },
-      });
-      if (!state.running)
-        this.emit(child.session.info.directory, {
-          type: "session.idle",
-          properties: { sessionID: child.session.info.id },
-        });
+    if (changed && !state.running) {
+      status();
+      this.emit(directory, { type: "session.idle", properties: { sessionID } });
     }
   }
 

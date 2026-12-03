@@ -3,7 +3,7 @@
  * Composes the live event bridge and restored-session history reconstruction.
  */
 
-import { id, PiEventTranslator, syncSessionCost } from "./pi-event-translation.js";
+import { compactionRecord, id, PiEventTranslator, syncSessionCost } from "./pi-event-translation.js";
 import { parsePiSessionFile, parsePiSessionText } from "./session-history.js";
 import { CONTEXT_MESSAGE_TYPE, nativePromptInput, v2PromptAttachments } from "./prompt-parts.js";
 import { deliveredInstructions, INSTRUCTIONS_CUSTOM_TYPE, instructionDelivery } from "./instructions.js";
@@ -737,24 +737,8 @@ export class SessionManager {
         (message.info.id === messageID ||
           s.tree.messageEntries[messageID] === message.info.id.replace(/^msg_compaction_/, "")),
     );
-    const message = history[index];
-    const summary = history[index + 1];
-    if (message !== undefined && summary?.info.role === "assistant" && summary.info.summary) {
-      const entryID = message.info.id.replace(/^msg_compaction_/, "");
-      const admittedID =
-        Object.keys(s.tree.messageEntries).find(
-          (key) => key !== message.info.id && s.tree.messageEntries[key] === entryID,
-        ) ?? message.info.id;
-      const content = summary.parts.find((part) => part.type === "text");
-      return {
-        id: admittedID,
-        type: "compaction" as const,
-        time: { created: s.tree.compactionAdmissions?.[admittedID] ?? message.info.time.created },
-        status: "completed" as const,
-        reason: s.tree.compactionReasons?.[entryID] ?? "manual",
-        summary: content?.type === "text" ? content.text : "",
-      };
-    }
+    const completed = compactionRecord(s, history, index);
+    if (completed !== undefined) return completed;
     if (s.compactionID !== messageID) return undefined;
     return {
       id: messageID,
