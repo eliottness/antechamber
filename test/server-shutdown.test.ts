@@ -159,6 +159,49 @@ test("a draining command read answers with the last good list, not a failed refr
   assert.deepEqual(await cache.commands("/nowhere"), good);
 });
 
+test("a draining command read after a failed first read is unavailable, not the old failure", async () => {
+  let live: PiRpcClient | undefined;
+  const cache = new CatalogCache(
+    "/nowhere",
+    () => live,
+    () => undefined,
+    {
+      catalog: async () => ({ providers: [], defaults: {} }),
+      commands: async () => {
+        throw new Error("first get_commands failed");
+      },
+    },
+  );
+  await assert.rejects(cache.commands("/nowhere"), /first get_commands failed/);
+  live = {} as PiRpcClient;
+  await cache.dispose();
+  await assert.rejects(cache.commands("/nowhere"), (error) => error instanceof HttpError && error.status === 503);
+});
+
+test("dispose waits for a command read already in flight", async () => {
+  const loaded = Promise.withResolvers<[]>();
+  const cache = new CatalogCache(
+    "/nowhere",
+    () => undefined,
+    () => undefined,
+    {
+      catalog: async () => ({ providers: [], defaults: {} }),
+      commands: () => loaded.promise,
+    },
+  );
+  const reading = cache.commands("/nowhere");
+  let drained = false;
+  const disposing = cache.dispose().then(() => {
+    drained = true;
+  });
+  // Every microtask settles before setImmediate: an untracked read would let dispose resolve by then.
+  await new Promise((resolveTurn) => setImmediate(resolveTurn));
+  assert.equal(drained, false, "the command agent must not outlive dispose");
+  loaded.resolve([]);
+  await Promise.all([reading, disposing]);
+  assert.equal(drained, true);
+});
+
 test("a pending Git HEAD lookup cannot allocate a watcher after stopping", { timeout: 5_000 }, async (t) => {
   const { root, server, watches, stop } = await branchServer(t);
   const lookup = server["branches"]["watchBranch"](root);

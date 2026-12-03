@@ -590,11 +590,12 @@ export class SessionManager {
         // interrupt answers, so wait for agent_idle (sent ahead of this answer) up to OmO's default grace.
         const response = await s.pi.command({ type: "abort", awaitIdle: true });
         if (!response.success) throw new Error(response.error ?? "pi abort failed");
-        // A stopped turn's agent_idle arrives ahead of this answer and consumes the flag. Still set, with nothing
-        // running and no `idle: false` receipt, means no turn ran (a user shell alone, for which OmO sends no
-        // agent_idle: native pi probe 2026-12-03); left set, it would mark the next turn interrupted.
+        // A stopped run's agent_idle consumes the flag, ahead of this answer or after it (a deferred continuation can
+        // follow agent_end). Still set once no run awaits its agent_idle and no `idle: false` receipt came means no
+        // run was stopped: a user shell alone, for which OmO sends no agent_idle (native pi probe 2026-12-03). Left
+        // set, it would mark the next turn interrupted.
         const receipt = isRecord(response.data) ? response.data : undefined;
-        if (s.interruptRequested && !s.pi.working && receipt?.idle !== false) delete s.interruptRequested;
+        if (s.interruptRequested && s.pi.settled && receipt?.idle !== false) delete s.interruptRequested;
       } catch (error) {
         delete s.interruptRequested;
         throw error;

@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import test, { type TestContext } from "node:test";
 import { AdapterServer } from "../src/server.js";
+import { openEvents } from "./bug-harness.js";
 
 async function stopServer(t: TestContext, fixture: string) {
   const dir = mkdtempSync(join(tmpdir(), "antechamber-stop-"));
@@ -75,6 +76,42 @@ test("a prompt sent while a shell Stop is answered keeps its permission request"
     ["pending"],
   );
   assert.equal((await request("POST", `${session}/permission/pending/reply`, { decision: "once" })).status, 204);
+});
+
+test("a Stop during a deferred continuation is reported interrupted", { timeout: 20_000 }, async (t) => {
+  const { server, session, pi, request, native } = await stopServer(t, "fake-omo.mjs");
+  const stream = await openEvents(`${server.url}/api/event`);
+  t.after(() => stream.close());
+  const started = native("agent_start");
+  assert.equal((await request("POST", `${session}/prompt`, { text: "pending-turn" })).status, 200);
+  await started;
+  const ended = native("agent_end");
+  await pi.command({ type: "fixture_end_run" });
+  await ended;
+  const outcome = stream.wait(
+    (event) => event.type === "session.execution.interrupted" || event.type === "session.execution.succeeded",
+  );
+  assert.equal((await request("POST", `${session}/interrupt`)).status, 200);
+  assert.equal((await outcome).type, "session.execution.interrupted");
+});
+
+test("a Stop with a queued shell still marks a turn whose agent_start has not arrived", {
+  timeout: 20_000,
+}, async (t) => {
+  const { server, id, session, request } = await stopServer(t, "fake-omo.mjs");
+  const stream = await openEvents(`${server.url}/api/event`);
+  t.after(() => stream.close());
+  assert.equal((await request("POST", `${session}/prompt`, { text: "silent-turn" })).status, 200);
+  const managed = server["sessions"].get(id);
+  assert.ok(managed);
+  // A shell queued behind the turn has installed its stop hook; the adapter has seen no agent_start.
+  managed.status = { type: "busy" };
+  managed.cancelShell = () => {};
+  const outcome = stream.wait(
+    (event) => event.type === "session.execution.interrupted" || event.type === "session.execution.succeeded",
+  );
+  assert.equal((await request("POST", `${session}/interrupt`)).status, 200);
+  assert.equal((await outcome).type, "session.execution.interrupted");
 });
 
 test("a shell Stop cancels a question that was pending before it", { timeout: 20_000 }, async (t) => {

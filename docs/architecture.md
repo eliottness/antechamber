@@ -403,17 +403,21 @@ calls (`src/sessions.ts` `abort`). The shell holds the conversation queue until
 it ends, so no later turn starts before that cleanup. When no model turn runs,
 OmO answers the abort without `agent_idle` (native pi probe with extensions
 off: after the shell and the interrupt, `get_state.isStreaming` was false and no
-`agent_idle` arrived). A stopped turn's `agent_idle` arrives ahead of the abort
-answer and consumes the interrupt flag, so antechamber clears a flag still set
-when the answer arrives, nothing runs (`PiRpcClient.working`) and the receipt
-does not say `idle: false`: left set, it would mark the next turn interrupted.
-Judging this before the abort was tried and dropped: a turn whose `agent_start`
-had not reached the adapter yet looked like a shell alone. Sending `abort_bash` first, which would
-release the queue early, was tried for v2.1 and reverted: the next turn could
-then start before Stop's cleanup, which cancelled its permission requests.
+`agent_idle` arrived). A stopped run's `agent_idle` consumes the interrupt
+flag, ahead of the abort answer or after it: a deferred continuation can follow
+`agent_end`, and its `agent_idle` then comes after the answer (native pi
+2026.11.30-2). So antechamber clears a flag still set at the answer only when no
+run awaits its `agent_idle` and no compaction runs (`PiRpcClient.settled`), and
+the receipt does not say `idle: false`. Left set, it would mark the next turn
+interrupted. Two earlier rules were tried and dropped: judging before the abort
+(a turn whose `agent_start` had not arrived looked like a shell alone), and
+judging by an active run (a deferred continuation looked finished). Sending
+`abort_bash` first, which would release the queue early, was tried for v2.1 and
+reverted: the next turn could then start before Stop's cleanup, which cancelled
+its permission requests.
 
-The connector dispatches `abort_bash` for an active shell before ordinary
-`abort`, releases its correlated bash waiter immediately, and emits an error
+The connector dispatches `abort_bash` for an active shell once the turn's
+`abort` has answered (above), releases its correlated bash waiter immediately, and emits an error
 tool state with `metadata.cancelled: true` and `Command cancelled`. The composer
 returns to idle without waiting for the 60-second transport deadline. Removing
 the correlation and its timeout prevents a late response from completing or

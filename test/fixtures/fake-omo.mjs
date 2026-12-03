@@ -19,6 +19,8 @@ let bashRun;
 // `fixture_hold_abort` holds the next abort reply until `fixture_release_abort`.
 let holdAbort = false;
 let heldAbort;
+// After `fixture_end_run`, the next abort is answered before the run's agent_idle.
+let idleAfterAbort = false;
 // A pending-* prompt leaves its turn running until finish_pending_turn or abort.
 let turnRunning = false;
 // A plain abort's quiesce (agent_end, agent_idle) that has not been sent yet.
@@ -292,6 +294,14 @@ input.on("line", (line) => {
     bashRun.cancelled = true;
     process.kill(-bashRun.proc.pid, "SIGTERM");
   }
+  if (command.type === "prompt" && command.message === "silent-turn") {
+    // A turn OmO already runs while its agent_start is still on the wire to the adapter (round-4 review of PR #116:
+    // a queued shell plus a model-requested tool on native pi). The abort stops it with agent_end and agent_idle.
+    record("user", command.message);
+    turnRunning = true;
+    send({ type: "response", id: command.id, command: command.type, success: true, data });
+    return;
+  }
   if (command.type === "prompt") {
     record("user", command.message);
     send({ type: "agent_start" });
@@ -325,6 +335,19 @@ input.on("line", (line) => {
     send({ type: "agent_idle" });
   }
   if (command.type === "fixture_hold_abort") holdAbort = true;
+  if (command.type === "fixture_end_run" && turnRunning) {
+    // agent_end with a deferred continuation still to come: OmO's agent_idle for this run follows the abort answer
+    // (native pi 2026.11.30-2, round-5 review of PR #116).
+    send({ type: "agent_end" });
+    turnRunning = false;
+    idleAfterAbort = true;
+  }
+  if (command.type === "abort" && idleAfterAbort) {
+    idleAfterAbort = false;
+    send({ type: "response", id: command.id, command: "abort", success: true, data: {} });
+    send({ type: "agent_idle" });
+    return;
+  }
   if (command.type === "fixture_release_abort" && heldAbort !== undefined) {
     send({ type: "response", id: heldAbort.id, command: "abort", success: true, data: {} });
     heldAbort = undefined;
