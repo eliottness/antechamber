@@ -37,7 +37,7 @@ invented resource IDs.
 | `GET /api/config` | 200 | Bare `ConfigEntry[]` (OpenCode 2.x contract): one `{type: "document", path: "antechamber", info: {default_agent}}` entry that OpenChamber folds with `mergeConfigDocuments`. |
 | `GET /api/shell` | 200 | `{location, data: Shell.Info[]}`: OmO's running background work in the directory (terminal monitors, background terminal sessions, detached eval cells) as OpenCode shells, `metadata.sessionID` naming the session. See [OmO background work as shells](architecture.md#omo-background-work-as-opencode-shells). |
 | `GET /api/websearch/provider` | 200 | `{location, data: []}`; no web-search providers are configured through antechamber. |
-| `GET /api/provider` | 200 | `{location, data: Provider[]}` from the agent catalog. While the server shuts down it answers from the last catalog it read, or 503 `ServiceUnavailableError` when it never read one; it never starts an agent then or answers an empty catalog. The same holds for `/api/model`, `/api/model/default`, `/api/agent` and `/api/command`. |
+| `GET /api/provider` | 200 | `{location, data: Provider[]}` from the agent catalog. |
 | `GET /api/model` | 200 | `{location, data: Model[]}` from the agent catalog; repeated `types` (`chat`, `image`) filter by output capability, so an image-only request returns `[]` unless OmO exposes an image-output model. |
 | `GET /api/debug/location` | 200 | Bare `[]`: antechamber keeps no persistent per-location service instances. |
 | `GET /api/experimental/usage/limits` | 200 | `{location, data: null}`, as OpenCode answers without a Console login; antechamber has no Console budget. |

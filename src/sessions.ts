@@ -7,7 +7,7 @@ import { unlinkSync } from "node:fs";
 import { getAgentName, getExposedAgentNames } from "./agent-name.js";
 import { ApprovalBridge, extensionUiRequestFrom, type PendingPermission, type PendingQuestion } from "./approvals.js";
 import { ConversationQueue } from "./conversation-queue.js";
-import { errorMessage, isRecord } from "./guards.js";
+import { errorMessage } from "./guards.js";
 import { RequestBodyError } from "./http.js";
 import { SessionLifecycle, type LifecycleOptions } from "./lifecycle.js";
 import type { EventSink, ManagedSession } from "./managed-session.js";
@@ -584,27 +584,17 @@ export class SessionManager {
     if (!s) return false;
     s.abortRequests = (s.abortRequests ?? 0) + 1;
     if (s.pi !== undefined) {
-      const shellRunning = s.cancelShell !== undefined;
       if (s.status.type !== "idle") s.interruptRequested = true;
       try {
         // OmO answers a plain abort before the turn stops; OpenChamber stages a revert (or forks) as soon as the
         // interrupt answers, so wait for agent_idle (sent ahead of this answer) up to OmO's default grace.
         const response = await s.pi.command({ type: "abort", awaitIdle: true });
         if (!response.success) throw new Error(response.error ?? "pi abort failed");
-        // A user shell stopped with no native run behind it: OmO sends no agent_idle to consume the flag (native pi
-        // probe 2026-12-03), and left set it would mark the next turn interrupted. A stopped run's agent_idle consumes
-        // it, ahead of this answer or after it (a deferred continuation follows agent_end), so a run still awaiting
-        // its agent_idle keeps it; so does every other busy state, as in v2.0.24.
-        const receipt = isRecord(response.data) ? response.data : undefined;
-        if (shellRunning && s.interruptRequested && s.pi.settled && receipt?.idle !== false)
-          delete s.interruptRequested;
       } catch (error) {
         delete s.interruptRequested;
         throw error;
       }
     }
-    // The turn has stopped, and the shell's queue slot is still held: no later turn has started yet. A plain abort
-    // does not stop user bash, so the shell gets its own abort_bash now.
     s.cancelShell?.();
     s.approvals?.cancelAll();
     // Background tasks outlive an abort; OmO itself cancels the ones the turn was waiting on.

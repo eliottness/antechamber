@@ -1,7 +1,6 @@
 import { catalogFingerprint, loadCatalog, type Catalog } from "./catalog.js";
 import type { PiRpcClient } from "./pi-rpc.js";
 import type { RouteServices } from "./route-services.js";
-import { HttpError } from "./http.js";
 import { getCommands } from "./session-commands.js";
 
 /** The agent reads behind the cache; injected so tests can gate them. */
@@ -9,8 +8,6 @@ export interface CatalogLoaders {
   readonly catalog: typeof loadCatalog;
   readonly commands: typeof getCommands;
 }
-
-const shuttingDown = () => new HttpError(503, "ServiceUnavailableError", "antechamber is shutting down");
 
 /** Catalog and command baselines are never populated by a background timer. */
 export class CatalogCache {
@@ -22,9 +19,6 @@ export class CatalogCache {
   private readonly pendingRefreshes = new Set<Promise<void>>();
   /** Every catalog and command read in flight, foreground or not: each may own an agent process. */
   private readonly reads = new Set<Promise<unknown>>();
-  private draining = false;
-  /** The last catalog a read returned successfully, which shutdown can still answer with. */
-  private loaded: Catalog | undefined;
 
   constructor(
     private readonly defaultDirectory: string,
@@ -38,10 +32,6 @@ export class CatalogCache {
     client?: PiRpcClient,
     mode: "cached" | "read" | "settled" = "cached",
   ): Promise<Catalog> {
-    // Once shutdown starts, a read answers from the last catalog loaded successfully instead of starting an agent
-    // that could outlive it, or fails: an empty or failed first read would read as "no models", which OpenChamber
-    // caches.
-    if (this.draining) return this.loaded === undefined ? Promise.reject(shuttingDown()) : Promise.resolve(this.loaded);
     // A live session's agent can only refresh an existing snapshot: its get_state reports that session's
     // selected model, so the first snapshot (and the configured default) always comes from a fresh agent.
     const pi = this.catalogPromise === undefined ? undefined : (client ?? this.liveClient(directory));
@@ -62,7 +52,6 @@ export class CatalogCache {
         : previous.then((last) => this.load.catalog(directory, pi, last))
     )
       .then(async (current) => {
-        this.loaded = current;
         this.catalogExpiresAt = Date.now() + 5_000;
         this.catalogColdExpiresAt = Date.now() + 60_000;
         if (previous !== undefined) {
@@ -89,12 +78,6 @@ export class CatalogCache {
 
   async commands(directory: string, client?: PiRpcClient, refresh = false): ReturnType<typeof getCommands> {
     const pi = client ?? this.liveClient(directory);
-    if (this.draining) {
-      // Only a list that was read successfully, ahead of the cold cache: a cold read may hold a failed refresh.
-      const known = this.commandSnapshots.get(directory);
-      if (known === undefined) throw shuttingDown();
-      return known;
-    }
     const cold = this.commandColdReads.get(directory);
     if (pi === undefined && cold !== undefined && Date.now() < cold.expiresAt) return cold.promise;
     const request = this.track(this.load.commands(directory, pi, refresh));
@@ -131,10 +114,10 @@ export class CatalogCache {
     return read;
   }
 
-  /** Stops starting reads and waits for every read in flight, so no catalog or command agent outlives shutdown.
-   * Snapshots stay: requests admitted before the listener closes still read them. */
+  /** Waits until no catalog or command read is in flight, including reads that start while it waits, so no agent
+   * such a read started outlives shutdown. Reads answer as usual meanwhile, and snapshots stay. */
   async dispose(): Promise<void> {
-    this.draining = true;
-    await Promise.allSettled([...this.pendingRefreshes, ...this.reads]);
+    while (this.pendingRefreshes.size > 0 || this.reads.size > 0)
+      await Promise.allSettled([...this.pendingRefreshes, ...this.reads]);
   }
 }

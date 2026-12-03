@@ -9,8 +9,6 @@ import { join, resolve } from "node:path";
 import test, { type TestContext } from "node:test";
 import type { Catalog } from "../src/catalog.js";
 import { CatalogCache } from "../src/catalog-cache.js";
-import { HttpError } from "../src/http.js";
-import type { PiRpcClient } from "../src/pi-rpc.js";
 import { AdapterServer } from "../src/server.js";
 import { SessionManager } from "../src/sessions.js";
 
@@ -107,102 +105,36 @@ test("a catalog read admitted while stopping reuses the snapshot instead of star
   assert.equal(reads, 1, "an expired snapshot must not start an agent during shutdown");
 });
 
-test("a draining catalog read after a failed first read is unavailable, not empty", async () => {
+test("dispose waits for catalog reads in flight, including one that starts while it waits", async () => {
+  const first = Promise.withResolvers<Catalog>();
+  const second = Promise.withResolvers<Catalog>();
+  const pending = [first, second];
   const cache = new CatalogCache(
     "/nowhere",
     () => undefined,
     () => undefined,
     {
-      catalog: async () => {
-        throw new Error("first catalog read failed");
-      },
+      catalog: () => pending.shift()!.promise,
       commands: async () => [],
     },
   );
-  // Outside shutdown a failed first read still answers an empty catalog, as in v2.0.24.
-  assert.deepEqual(await cache.catalog(), { providers: [], defaults: {} });
-  await cache.dispose();
-  await assert.rejects(cache.catalog(), (error) => error instanceof HttpError && error.status === 503);
-});
-
-test("a draining catalog cache waits for its agent reads, starts none, and never answers empty", async () => {
-  const loaded = Promise.withResolvers<Catalog>();
-  let reads = 0;
-  const cache = new CatalogCache(
-    "/nowhere",
-    () => undefined,
-    () => undefined,
-    {
-      catalog: () => {
-        reads++;
-        return loaded.promise;
-      },
-      commands: async () => {
-        reads++;
-        return [];
-      },
-    },
-  );
-  const first = cache.catalog();
+  const reading = cache.catalog();
   let drained = false;
   const disposing = cache.dispose().then(() => {
     drained = true;
   });
-  // Nothing has loaded yet: neither a catalog nor a first command read may start an agent or answer empty.
-  await assert.rejects(cache.catalog(), (error) => error instanceof HttpError && error.status === 503);
-  await assert.rejects(cache.commands("/nowhere"), (error) => error instanceof HttpError && error.status === 503);
-  assert.equal(reads, 1, "a draining cache must not start another agent read");
-  assert.equal(drained, false, "dispose must wait for the agent read already in flight");
-  const catalog = { providers: [], defaults: { fake: "fake-model" } };
-  loaded.resolve(catalog);
-  await disposing;
+  first.resolve({ providers: [], defaults: {} });
+  await reading;
+  // A read that starts while shutdown waits (an expired snapshot refreshed by a request still admitted).
+  cache["catalogExpiresAt"] = 0;
+  cache["catalogColdExpiresAt"] = 0;
+  const late = cache.catalog(undefined, undefined, "read");
+  // Every microtask settles before setImmediate: dispose must still be waiting for the late read.
+  await new Promise((resolveTurn) => setImmediate(resolveTurn));
+  assert.equal(drained, false, "an agent read started during shutdown must not outlive it");
+  second.resolve({ providers: [], defaults: {} });
+  await Promise.all([late, disposing]);
   assert.equal(drained, true);
-  assert.equal(await first, catalog);
-});
-
-test("a draining command read answers with the last good list, not a failed refresh", async () => {
-  let fail = false;
-  let live: PiRpcClient | undefined;
-  const cache = new CatalogCache(
-    "/nowhere",
-    () => live,
-    () => undefined,
-    {
-      catalog: async () => ({ providers: [], defaults: {} }),
-      commands: async () => {
-        if (fail) throw new Error("transient get_commands failure");
-        return [{ name: "fixture", description: "", template: "" as const }];
-      },
-    },
-  );
-  const good = await cache.commands("/nowhere");
-  // The cold read expires and its refresh fails; that failure is now the cached cold read.
-  cache["commandColdReads"].set("/nowhere", { expiresAt: 0, promise: Promise.resolve(good) });
-  fail = true;
-  await assert.rejects(cache.commands("/nowhere"), /transient get_commands failure/);
-  // A session's agent is available again when shutdown starts, so the cold cache is not consulted first.
-  live = {} as PiRpcClient;
-  await cache.dispose();
-  assert.deepEqual(await cache.commands("/nowhere"), good);
-});
-
-test("a draining command read after a failed first read is unavailable, not the old failure", async () => {
-  let live: PiRpcClient | undefined;
-  const cache = new CatalogCache(
-    "/nowhere",
-    () => live,
-    () => undefined,
-    {
-      catalog: async () => ({ providers: [], defaults: {} }),
-      commands: async () => {
-        throw new Error("first get_commands failed");
-      },
-    },
-  );
-  await assert.rejects(cache.commands("/nowhere"), /first get_commands failed/);
-  live = {} as PiRpcClient;
-  await cache.dispose();
-  await assert.rejects(cache.commands("/nowhere"), (error) => error instanceof HttpError && error.status === 503);
 });
 
 test("dispose waits for a command read already in flight", async () => {
@@ -227,28 +159,6 @@ test("dispose waits for a command read already in flight", async () => {
   loaded.resolve([]);
   await Promise.all([reading, disposing]);
   assert.equal(drained, true);
-});
-
-test("a draining command read ignores a failed cold read that has not expired", async () => {
-  let fail = false;
-  const cache = new CatalogCache(
-    "/nowhere",
-    () => undefined,
-    () => undefined,
-    {
-      catalog: async () => ({ providers: [], defaults: {} }),
-      commands: async () => {
-        if (fail) throw new Error("transient get_commands failure");
-        return [{ name: "fixture", description: "", template: "" as const }];
-      },
-    },
-  );
-  const good = await cache.commands("/nowhere");
-  cache["commandColdReads"].set("/nowhere", { expiresAt: 0, promise: Promise.resolve(good) });
-  fail = true;
-  await assert.rejects(cache.commands("/nowhere"), /transient get_commands failure/);
-  await cache.dispose();
-  assert.deepEqual(await cache.commands("/nowhere"), good);
 });
 
 test("a pending Git HEAD lookup cannot allocate a watcher after stopping", { timeout: 5_000 }, async (t) => {

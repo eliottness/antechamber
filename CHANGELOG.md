@@ -30,11 +30,8 @@ and this project uses [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
-- The prompt after a stopped `!` shell command is no longer reported as interrupted. OmO sends no idle event when
-  no model turn ran, so the interrupt flag stayed set until the next turn ended.
-- Shutdown no longer leaves a catalog or command agent running: it waits for the reads already in flight. A read
-  that starts once shutdown has begun starts no agent; it answers from the last list read successfully, or with 503
-  when there is none.
+- Shutdown waits for every catalog and command read in flight, including reads that start while it waits, so the
+  agent such a read starts no longer outlives the server.
 - Shutting down on a busy Mac no longer fails with `spawnSync /bin/ps ETIMEDOUT`. The scan for the private OmO task
   hosts to tear down no longer blocks the server, and the 5 s grace period before SIGKILL now counts the time each
   scan takes. The ownership checks before any signal are unchanged.

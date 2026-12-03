@@ -164,13 +164,6 @@ export class PiRpcClient extends EventEmitter {
   private sentSignals = new Set<NodeJS.Signals>();
   private agentActive = false;
   private compacting = false;
-  /** A native run started and has not sent agent_idle yet: agent_end alone can precede a deferred continuation. */
-  private runAwaitingIdle = false;
-
-  /** No native run awaits its agent_idle and no compaction runs; a user `bash` alone leaves this true. */
-  get settled(): boolean {
-    return !this.runAwaitingIdle && !this.compacting;
-  }
   private sessionPath: string | undefined;
   /** Wall-clock spawn time; work OmO records before it belongs to an earlier agent process. */
   readonly startedAtMs = Date.now();
@@ -397,14 +390,12 @@ export class PiRpcClient extends EventEmitter {
       case "agent_start":
       case "auto_retry_start":
         this.agentActive = true;
-        this.runAwaitingIdle = true;
         break;
       case "agent_end":
         if (msg.willRetry !== true) this.agentActive = false;
         break;
       case "agent_idle":
         this.agentActive = false;
-        this.runAwaitingIdle = false;
         break;
       case "compaction_start":
         this.compacting = true;

@@ -380,11 +380,11 @@ OpenChamber 2.x reverts a running session by interrupting it and staging the
 revert as soon as the interrupt answers (`session-actions.ts`
 `revertToMessage`). With a plain abort the stage met a session still marked
 busy and was refused with 400, so the revert never happened. The connector
-therefore sends `abort` with `awaitIdle: true`, so the interrupt route answers
-after OmO's `agent_idle` when OmO sends one within its grace. That narrows the
-window but does not close it: a revert sent right after the answer can still
-meet a session marked busy and get 400 (review of PR #116, on v2.0.24 and
-v2.1 alike).
+therefore sends `abort` with `awaitIdle: true`, which asks OmO to answer only
+once the run has stopped. That narrows the window but does not close it: native
+`agent_idle` was seen 7 ms after an answer, and a revert sent right after the
+answer can still meet a session marked busy and get 400 (review of PR #116, on
+v2.0.24 and v2.1 alike).
 
 ### User shell cancellation and extension commands
 
@@ -402,24 +402,16 @@ aborts the active user-shell execution. Probes on 2026-10-13 with
 
 2026-12-03: Stop on a running user `!` shell sends the turn's `abort`
 (`awaitIdle`), then `abort_bash`, then cancels the pending approvals and task
-calls (`src/sessions.ts` `abort`). The shell holds the conversation queue until
-it ends, so no later turn starts before that cleanup. When no model turn runs,
-OmO answers the abort without `agent_idle` (native pi probe with extensions
-off: after the shell and the interrupt, `get_state.isStreaming` was false and no
-`agent_idle` arrived). So when a user shell was running at Stop, antechamber
-clears an interrupt flag still set at the abort answer if no native run awaits
-its `agent_idle` and no compaction runs (`PiRpcClient.settled`) and the receipt
-does not say `idle: false`; left set, it would mark the next turn interrupted.
-A stopped run's `agent_idle` consumes the flag, ahead of the answer or after it
-(a deferred continuation follows `agent_end`, native pi 2026.11.30-2), so such a
-run keeps it. Every other busy state (a turn, an extension command waiting on
-`ctx.ui.input`, a compaction) keeps v2.0.24's behavior. Three broader rules were
-tried in review and dropped, because each mislabelled a stopped turn or command
-as succeeded: judging before the abort, judging by an active run, and clearing
-for any busy state. Sending
-`abort_bash` first, which would release the queue early, was tried for v2.1 and
-reverted: the next turn could then start before Stop's cleanup, which cancelled
-its permission requests.
+calls (`src/sessions.ts` `abort`, unchanged since v2.0.24). The shell holds the
+conversation queue until it ends, so no later turn starts before that cleanup.
+Known issue: when only a user shell ran, OmO answers the abort without
+`agent_idle` (native pi probe with extensions off), so the interrupt flag stays
+set and the next turn is reported interrupted. Review of PR #116 tried four ways
+to clear it (judging before the abort, by an active run, by an open run, and
+only after a shell) and dropped each: every one mislabelled some stopped turn,
+continuation or extension command as succeeded. Sending `abort_bash` first was
+also tried and dropped: it let the next turn start before Stop's cleanup, which
+cancelled that turn's permission requests.
 
 The connector dispatches `abort_bash` for an active shell once the turn's
 `abort` has answered (above), releases its correlated bash waiter immediately, and emits an error
