@@ -30,8 +30,6 @@ and this project uses [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
-- Shutdown waits for every catalog and command read in flight, including reads that start while it waits, so the
-  agent such a read starts no longer outlives the server.
 - Shutting down on a busy Mac no longer fails with `spawnSync /bin/ps ETIMEDOUT`. The scan for the private OmO task
   hosts to tear down no longer blocks the server, and the 5 s grace period before SIGKILL now counts the time each
   scan takes. The ownership checks before any signal are unchanged.

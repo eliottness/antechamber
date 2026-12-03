@@ -7,7 +7,6 @@ import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import test, { type TestContext } from "node:test";
-import type { Catalog } from "../src/catalog.js";
 import { CatalogCache } from "../src/catalog-cache.js";
 import { AdapterServer } from "../src/server.js";
 import { SessionManager } from "../src/sessions.js";
@@ -103,62 +102,6 @@ test("a catalog read admitted while stopping reuses the snapshot instead of star
   await cache.dispose();
   assert.equal(await cache.catalog(), snapshot);
   assert.equal(reads, 1, "an expired snapshot must not start an agent during shutdown");
-});
-
-test("dispose waits for catalog reads in flight, including one that starts while it waits", async () => {
-  const first = Promise.withResolvers<Catalog>();
-  const second = Promise.withResolvers<Catalog>();
-  const pending = [first, second];
-  const cache = new CatalogCache(
-    "/nowhere",
-    () => undefined,
-    () => undefined,
-    {
-      catalog: () => pending.shift()!.promise,
-      commands: async () => [],
-    },
-  );
-  const reading = cache.catalog();
-  let drained = false;
-  const disposing = cache.dispose().then(() => {
-    drained = true;
-  });
-  first.resolve({ providers: [], defaults: {} });
-  await reading;
-  // A read that starts while shutdown waits (an expired snapshot refreshed by a request still admitted).
-  cache["catalogExpiresAt"] = 0;
-  cache["catalogColdExpiresAt"] = 0;
-  const late = cache.catalog(undefined, undefined, "read");
-  // Every microtask settles before setImmediate: dispose must still be waiting for the late read.
-  await new Promise((resolveTurn) => setImmediate(resolveTurn));
-  assert.equal(drained, false, "an agent read started during shutdown must not outlive it");
-  second.resolve({ providers: [], defaults: {} });
-  await Promise.all([late, disposing]);
-  assert.equal(drained, true);
-});
-
-test("dispose waits for a command read already in flight", async () => {
-  const loaded = Promise.withResolvers<[]>();
-  const cache = new CatalogCache(
-    "/nowhere",
-    () => undefined,
-    () => undefined,
-    {
-      catalog: async () => ({ providers: [], defaults: {} }),
-      commands: () => loaded.promise,
-    },
-  );
-  const reading = cache.commands("/nowhere");
-  let drained = false;
-  const disposing = cache.dispose().then(() => {
-    drained = true;
-  });
-  // Every microtask settles before setImmediate: an untracked read would let dispose resolve by then.
-  await new Promise((resolveTurn) => setImmediate(resolveTurn));
-  assert.equal(drained, false, "the command agent must not outlive dispose");
-  loaded.resolve([]);
-  await Promise.all([reading, disposing]);
-  assert.equal(drained, true);
 });
 
 test("a pending Git HEAD lookup cannot allocate a watcher after stopping", { timeout: 5_000 }, async (t) => {

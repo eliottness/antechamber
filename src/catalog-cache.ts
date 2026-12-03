@@ -17,8 +17,6 @@ export class CatalogCache {
   private readonly commandSnapshots = new Map<string, Awaited<ReturnType<typeof getCommands>>>();
   private readonly commandColdReads = new Map<string, { expiresAt: number; promise: ReturnType<typeof getCommands> }>();
   private readonly pendingRefreshes = new Set<Promise<void>>();
-  /** Every catalog and command read in flight, foreground or not: each may own an agent process. */
-  private readonly reads = new Set<Promise<unknown>>();
 
   constructor(
     private readonly defaultDirectory: string,
@@ -73,14 +71,14 @@ export class CatalogCache {
         }
         return previous ?? { providers: [], defaults: {} };
       });
-    return this.track(this.catalogPromise);
+    return this.catalogPromise;
   }
 
   async commands(directory: string, client?: PiRpcClient, refresh = false): ReturnType<typeof getCommands> {
     const pi = client ?? this.liveClient(directory);
     const cold = this.commandColdReads.get(directory);
     if (pi === undefined && cold !== undefined && Date.now() < cold.expiresAt) return cold.promise;
-    const request = this.track(this.load.commands(directory, pi, refresh));
+    const request = this.load.commands(directory, pi, refresh);
     if (pi === undefined) this.commandColdReads.set(directory, { expiresAt: Date.now() + 60_000, promise: request });
     const commands = await request;
     const previous = this.commandSnapshots.get(directory);
@@ -105,19 +103,8 @@ export class CatalogCache {
     }
   }
 
-  private track<T>(read: Promise<T>): Promise<T> {
-    this.reads.add(read);
-    void read.then(
-      () => this.reads.delete(read),
-      () => this.reads.delete(read),
-    );
-    return read;
-  }
-
-  /** Waits until no catalog or command read is in flight, including reads that start while it waits, so no agent
-   * such a read started outlives shutdown. Reads answer as usual meanwhile, and snapshots stay. */
+  /** Waits for the live refreshes already running, as shutdown always has. Snapshots stay. */
   async dispose(): Promise<void> {
-    while (this.pendingRefreshes.size > 0 || this.reads.size > 0)
-      await Promise.allSettled([...this.pendingRefreshes, ...this.reads]);
+    await Promise.all(this.pendingRefreshes);
   }
 }

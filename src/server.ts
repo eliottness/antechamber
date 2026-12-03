@@ -119,7 +119,10 @@ export class AdapterServer {
   async stop(): Promise<void> {
     this.stopping = true;
     this.latency.stop();
-    await Promise.all([this.branches.dispose(), this.textGeneration.dispose(), this.cache.dispose()]);
+    // The release order: text generation, then the live catalog refreshes, then the branch watchers.
+    await this.textGeneration.dispose();
+    await this.cache.dispose();
+    await this.branches.dispose();
     // Stop admission before ending SSE: its clients can reconnect while the
     // session RPC groups and private task hosts are still being disposed.
     const closed = new Promise<void>((resolve) => this.server.close(() => resolve()));
