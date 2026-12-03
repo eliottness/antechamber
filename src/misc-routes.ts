@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { isAbsolute, join, relative, resolve, sep } from "node:path";
 import { envSetting } from "./config.js";
 import { errorMessage } from "./guards.js";
-import { errorBody } from "./http.js";
+import { HttpError } from "./http.js";
 
 let loggingDisabled = false;
 const MAX_DIRECTORY_ENTRIES = 1000;
@@ -27,15 +27,6 @@ export function debugLog(line: string): void {
   }
 }
 
-interface RouteResult {
-  status: number;
-  body: unknown;
-}
-
-function unsupported(message: string): RouteResult {
-  return { status: 400, body: errorBody("UnsupportedError", message) };
-}
-
 async function confinedDirectory(root: string, path: string): Promise<string | undefined> {
   const candidate = resolve(root, path);
   const rel = relative(root, candidate);
@@ -50,47 +41,38 @@ async function confinedDirectory(root: string, path: string): Promise<string | u
   }
 }
 
-export async function miscRoute(
-  method: string,
-  path: string,
-  url: URL,
-  directory: string,
-): Promise<RouteResult | undefined> {
-  if (method === "GET" && ["/skill", "/formatter"].includes(path)) {
-    return { status: 200, body: [] };
-  }
-  if (["POST", "DELETE"].includes(method) && /^\/mcp\/[^/]+\/(connect|disconnect|auth)$/.test(path)) {
-    return unsupported("Not supported with OmO; configure MCP and session directories in OmO");
-  }
-  if (method !== "GET" || !["/file", "/find/file"].includes(path)) return undefined;
+export async function listFiles(url: URL, directory: string) {
   const root = await realpath(directory);
-  if (path === "/file") {
-    const target = await confinedDirectory(root, url.searchParams.get("path") ?? "");
-    if (target === undefined) return unsupported("Path must remain inside the session directory");
-    const body = [];
-    let scanned = 0;
-    for await (const entry of await opendir(target)) {
-      if (++scanned > MAX_DIRECTORY_ENTRIES) break;
-      if (entry.isSymbolicLink() || entry.name === ".git" || (!entry.isFile() && !entry.isDirectory())) continue;
-      const absolute = resolve(target, entry.name);
-      body.push({
-        name: entry.name,
-        path: relative(root, absolute).split(sep).join("/"),
-        absolute,
-        type: entry.isDirectory() ? "directory" : "file",
-        ignored: false,
-      });
-    }
-    body.sort((a, b) => a.path.localeCompare(b.path));
-    return { status: 200, body };
+  const target = await confinedDirectory(root, url.searchParams.get("path") ?? "");
+  if (target === undefined)
+    throw new HttpError(400, "UnsupportedError", "Path must remain inside the session directory");
+  const body = [];
+  let scanned = 0;
+  for await (const entry of await opendir(target)) {
+    if (++scanned > MAX_DIRECTORY_ENTRIES) break;
+    if (entry.isSymbolicLink() || entry.name === ".git" || (!entry.isFile() && !entry.isDirectory())) continue;
+    const absolute = resolve(target, entry.name);
+    body.push({
+      name: entry.name,
+      path: relative(root, absolute).split(sep).join("/"),
+      absolute,
+      type: entry.isDirectory() ? "directory" : "file",
+      ignored: false,
+    });
   }
+  body.sort((a, b) => a.path.localeCompare(b.path));
+  return body;
+}
+
+export async function findFiles(url: URL, directory: string): Promise<string[]> {
+  const root = await realpath(directory);
   const query = url.searchParams.get("query") ?? "";
   if (
     isAbsolute(query) ||
     query.split(/[\\/]/).includes("..") ||
     (url.searchParams.has("path") && (await confinedDirectory(root, url.searchParams.get("path") ?? "")) === undefined)
   ) {
-    return unsupported("Path must remain inside the session directory");
+    throw new HttpError(400, "UnsupportedError", "Path must remain inside the session directory");
   }
   const limitValue = Number(url.searchParams.get("limit") ?? "100");
   const limit = Number.isFinite(limitValue) ? Math.min(MAX_SEARCH_RESULTS, Math.max(0, Math.floor(limitValue))) : 100;
@@ -121,5 +103,5 @@ export async function miscRoute(
     }
   }
   await visit(root, 0);
-  return { status: 200, body: onlyDirs ? [...matchedDirs].sort().slice(0, limit) : files.sort() };
+  return onlyDirs ? [...matchedDirs].sort().slice(0, limit) : files.sort();
 }

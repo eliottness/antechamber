@@ -2,6 +2,7 @@
 
 import type { ServerResponse } from "node:http";
 import { randomUUID } from "node:crypto";
+import { isRecord } from "./guards.js";
 import { errorBody, json } from "./http.js";
 import type { OCEvent } from "./types.js";
 import type { TodoUpdated } from "./todo-bridge.js";
@@ -11,7 +12,7 @@ const MAX_SSE_SUBSCRIBERS = 64;
 const MAX_SSE_PENDING_BYTES = 8 * 1024 * 1024;
 const MAX_SSE_REPLAY_RECORDS = 1024;
 
-export type SSESubscriber = {
+type SSESubscriber = {
   directory?: string;
 };
 
@@ -23,15 +24,12 @@ type ReplayRecord = {
 
 /** The session an event belongs to, when it names one. */
 function eventSessionID(event: OCEvent | TodoUpdated): string | undefined {
-  const properties = event.properties as Record<string, unknown>;
-  const nested = (key: "info" | "part"): unknown => {
-    const value = properties[key];
-    return value !== null && typeof value === "object" ? (value as Record<string, unknown>) : undefined;
-  };
   if (event.type === "session.created" || event.type === "session.updated" || event.type === "session.deleted")
     return event.properties.info.id;
-  const info = nested("info") as Record<string, unknown> | undefined;
-  const part = nested("part") as Record<string, unknown> | undefined;
+  const properties: unknown = event.properties;
+  if (!isRecord(properties)) return undefined;
+  const info = isRecord(properties.info) ? properties.info : undefined;
+  const part = isRecord(properties.part) ? properties.part : undefined;
   const id = properties.sessionID ?? info?.sessionID ?? part?.sessionID;
   return typeof id === "string" ? id : undefined;
 }
@@ -41,10 +39,10 @@ export class SSE {
   private nextEventID = 0;
   private replay: ReplayRecord[] = [];
 
+  readonly clients = new Map<ServerResponse, SSESubscriber>();
+
   constructor(
     private options: { defaultDirectory: string },
-    /** SSE subscribers tagged by protocol flavor and explicit directory scope. */
-    readonly clients: Map<ServerResponse, SSESubscriber>,
     /** Sessions v2 clients must not see (OmO monitor children, shown by the OmO Work section). */
     private hiddenFromV2: (sessionID: string) => boolean = () => false,
   ) {}
@@ -91,12 +89,7 @@ export class SSE {
     return false;
   }
 
-  handleSSE(
-    res: ServerResponse,
-    subscriber: SSESubscriber,
-    lastEventID: string | undefined,
-    write: (res: ServerResponse, frame: string) => boolean,
-  ): void {
+  handleSSE(res: ServerResponse, subscriber: SSESubscriber, lastEventID: string | undefined): void {
     if (this.clients.size >= MAX_SSE_SUBSCRIBERS) {
       json(res, 503, errorBody("ServiceUnavailableError", "Too many SSE subscribers"));
       return;
@@ -110,7 +103,7 @@ export class SSE {
     // OpenChamber's SSE proxy aborts an upstream that is silent for 20s, so
     // mirror real opencode's `: heartbeat` comment keepalive.
     const heartbeat = setInterval(() => {
-      write(res, ": heartbeat\n\n");
+      this.writeSSE(res, ": heartbeat\n\n");
     }, 10_000);
     heartbeat.unref?.();
     res.on("close", () => {
@@ -125,7 +118,7 @@ export class SSE {
       location: { directory: subscriber.directory ?? this.options.defaultDirectory },
       data: {},
     };
-    write(res, `data: ${JSON.stringify(connected)}\n\n`);
+    this.writeSSE(res, `data: ${JSON.stringify(connected)}\n\n`);
     const cursor = Number(lastEventID);
     if (!Number.isSafeInteger(cursor) || cursor < 0) return;
     for (const record of this.replay) {

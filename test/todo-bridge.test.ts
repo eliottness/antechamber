@@ -266,7 +266,7 @@ test("HTTP SSE subscribers receive v2 todo events", async () => {
     const response = await fetch(`${server.url}/api/event`, { signal: AbortSignal.any([controller.signal, deadline]) });
     const reader = response.body!.getReader();
     assert.match(new TextDecoder().decode((await reader.read()).value), /server.connected/);
-    server["broadcast"]("/tmp/test", { type: "todo.updated", properties: { sessionID: "ses_test", todos } });
+    server["services"].broadcast("/tmp/test", { type: "todo.updated", properties: { sessionID: "ses_test", todos } });
     const payload = JSON.parse(new TextDecoder().decode((await reader.read()).value).split("data: ")[1]!);
     assert.equal(payload.type, "todo.updated");
     assert.deepEqual(payload.data.todos, todos);

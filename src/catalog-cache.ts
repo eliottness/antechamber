@@ -1,0 +1,105 @@
+import { catalogFingerprint, loadCatalog, type Catalog } from "./catalog.js";
+import type { PiRpcClient } from "./pi-rpc.js";
+import type { RouteServices } from "./route-services.js";
+import { getCommands } from "./session-commands.js";
+
+/** Catalog and command baselines are never populated by a background timer. */
+export class CatalogCache {
+  private catalogPromise: Promise<Catalog> | undefined;
+  private catalogExpiresAt = 0;
+  private catalogColdExpiresAt = 0;
+  private readonly commandSnapshots = new Map<string, Awaited<ReturnType<typeof getCommands>>>();
+  private readonly commandColdReads = new Map<string, { expiresAt: number; promise: ReturnType<typeof getCommands> }>();
+  private readonly pendingRefreshes = new Set<Promise<void>>();
+
+  constructor(
+    private readonly defaultDirectory: string,
+    private readonly liveClient: (directory: string) => PiRpcClient | undefined,
+    private readonly broadcast: RouteServices["broadcast"],
+  ) {}
+
+  catalog(
+    directory = this.defaultDirectory,
+    client?: PiRpcClient,
+    mode: "cached" | "read" | "settled" = "cached",
+  ): Promise<Catalog> {
+    // A live session's agent can only refresh an existing snapshot: its get_state reports that session's
+    // selected model, so the first snapshot (and the configured default) always comes from a fresh agent.
+    const pi = this.catalogPromise === undefined ? undefined : (client ?? this.liveClient(directory));
+    if (
+      this.catalogPromise !== undefined &&
+      (this.catalogExpiresAt === Infinity ||
+        (mode !== "settled" &&
+          (Date.now() < this.catalogExpiresAt ||
+            (pi === undefined && (mode === "cached" || Date.now() < this.catalogColdExpiresAt)))))
+    )
+      return this.catalogPromise;
+    const previous = this.catalogPromise;
+    this.catalogExpiresAt = Infinity;
+    this.catalogColdExpiresAt = Date.now() + 60_000;
+    this.catalogPromise = (
+      pi === undefined || previous === undefined
+        ? loadCatalog(directory)
+        : previous.then((last) => loadCatalog(directory, pi, last))
+    )
+      .then(async (current) => {
+        this.catalogExpiresAt = Date.now() + 5_000;
+        this.catalogColdExpiresAt = Date.now() + 60_000;
+        if (previous !== undefined) {
+          const last = await previous;
+          if (catalogFingerprint(last) !== catalogFingerprint(current)) {
+            this.broadcast(directory, { type: "provider.updated", properties: {} });
+            this.broadcast(directory, { type: "model.updated", properties: {} });
+          }
+        }
+        return current;
+      })
+      .catch((err: unknown) => {
+        this.catalogExpiresAt = Date.now() + 5_000;
+        console.error("[catalog] failed to load models from pi:", err);
+        if (previous === undefined) {
+          // An unsuccessful first read established no snapshot to rate-limit or refresh.
+          this.catalogPromise = undefined;
+          this.catalogColdExpiresAt = 0;
+        }
+        return previous ?? { providers: [], defaults: {} };
+      });
+    return this.catalogPromise;
+  }
+
+  async commands(directory: string, client?: PiRpcClient, refresh = false): ReturnType<typeof getCommands> {
+    const pi = client ?? this.liveClient(directory);
+    const cold = this.commandColdReads.get(directory);
+    if (pi === undefined && cold !== undefined && Date.now() < cold.expiresAt) return cold.promise;
+    const request = getCommands(directory, pi, refresh);
+    if (pi === undefined) this.commandColdReads.set(directory, { expiresAt: Date.now() + 60_000, promise: request });
+    const commands = await request;
+    const previous = this.commandSnapshots.get(directory);
+    this.commandSnapshots.set(directory, commands);
+    this.commandColdReads.set(directory, { expiresAt: Date.now() + 60_000, promise: Promise.resolve(commands) });
+    if (previous !== undefined && JSON.stringify(previous) !== JSON.stringify(commands))
+      this.broadcast(directory, { type: "command.updated", properties: {} });
+    return commands;
+  }
+
+  settled(directory: string, client: PiRpcClient): void {
+    const reads = [
+      ...(this.catalogPromise === undefined ? [] : [this.catalog(directory, client, "settled")]),
+      ...(this.commandSnapshots.has(directory) ? [this.commands(directory, client, true)] : []),
+    ];
+    if (reads.length > 0) {
+      const refresh = Promise.all(reads)
+        .then(() => undefined)
+        .catch((error: unknown) => console.error("[catalog] live refresh failed:", error));
+      this.pendingRefreshes.add(refresh);
+      void refresh.finally(() => this.pendingRefreshes.delete(refresh));
+    }
+  }
+
+  async dispose(): Promise<void> {
+    await Promise.all(this.pendingRefreshes);
+    this.commandSnapshots.clear();
+    this.commandColdReads.clear();
+    this.catalogPromise = undefined;
+  }
+}

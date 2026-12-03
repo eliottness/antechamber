@@ -12,12 +12,15 @@ import { SessionStore } from "../../src/session-store.ts";
 const dir = mkdtempSync(join(tmpdir(), "antechamber-pending-sse-"));
 const server = new AdapterServer({ host: "127.0.0.1", port: 0, defaultDirectory: dir });
 await server.sessions.disposeAll();
-const manager = new SessionManager((directory, event) => server.broadcast(directory, event), new SessionStore(dir));
+const manager = new SessionManager(
+  (directory, event) => server.services.broadcast(directory, event),
+  new SessionStore(dir),
+);
 server.sessions = manager;
 const cancelled = [];
 const approvals = new ApprovalBridge(
   "ses_sse",
-  (event) => server.broadcast(dir, event),
+  (event) => server.services.broadcast(dir, event),
   (response) => cancelled.push(response),
   () => undefined,
 );
@@ -66,18 +69,18 @@ try {
     options: ["Allow once", "Allow always", "Deny", "Deny with feedback"],
   });
   assert.equal(approvals.permissions().length, 1);
-  const response = [...server.sseClients.keys()][0];
+  const response = [...server.events.sse.clients.keys()][0];
   if (process.argv[2] === "ended") response.end();
   if (process.argv[2] === "destroyed") response.destroy();
   if (process.argv[2] !== "stop") {
-    server.broadcast(dir, { type: "session.idle", properties: { sessionID: "ses_sse" } });
-    assert.equal(server.sseClients.has(response), false, "broadcast kept an ended/destroyed SSE response");
+    server.services.broadcast(dir, { type: "session.idle", properties: { sessionID: "ses_sse" } });
+    assert.equal(server.events.sse.clients.has(response), false, "broadcast kept an ended/destroyed SSE response");
   }
   stopping = server.stop();
   await ended;
   await stopping;
   assert.deepEqual(cancelled, [{ type: "extension_ui_response", id: "permission", cancelled: true }]);
-  assert.equal(server.sseClients.size, 0);
+  assert.equal(server.events.sse.clients.size, 0);
   console.log("SHUTDOWN_PASS", JSON.stringify(cancelled));
 } finally {
   client?.destroy();

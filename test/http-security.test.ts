@@ -263,7 +263,7 @@ test("SSE caps all protocol subscriptions and releases disconnected slots", { ti
   const responses: ServerResponse[] = [];
   // Hold the client streams: Node 26 fetch cancels the body of a collected Response, freeing its slot.
   const streams: Response[] = [];
-  const clients = server["sseClients"];
+  const clients = server["events"].sse.clients;
   for (let i = 0; i < 64; i++) {
     const path = i % 2 === 0 ? "/api/global/event" : "/api/event";
     const response = await fetch(server.url + path, { signal: AbortSignal.timeout(10_000) });
@@ -293,13 +293,13 @@ for (const path of ["/api/global/event", "/api/event"]) {
     const { server, directory } = await start(t);
     const response = await fetch(server.url + path);
     assert.equal(response.status, 200);
-    const res = [...server["sseClients"].keys()][0];
+    const res = [...server["events"].sse.clients.keys()][0];
     assert.ok(res);
     // Model a socket that cannot drain; preserve real ServerResponse.write buffering.
     res.cork();
     const closed = once(res, "close");
     for (let i = 0; i < 12 && !res.destroyed; i++) {
-      server["broadcast"](directory, {
+      server["services"].broadcast(directory, {
         type: "model.changed",
         properties: {
           sessionID: "missing",
@@ -309,7 +309,7 @@ for (const path of ["/api/global/event", "/api/event"]) {
     }
     assert.equal(res.destroyed, true);
     await closed;
-    assert.equal(server["sseClients"].size, 0);
+    assert.equal(server["events"].sse.clients.size, 0);
   });
 }
 
@@ -317,12 +317,12 @@ test("SSE drops a subscriber when HTTP framing takes its pending bytes over the 
   const { server } = await start(t);
   const response = await fetch(`${server.url}/api/event`);
   assert.equal(response.status, 200);
-  const res = [...server["sseClients"].keys()][0];
+  const res = [...server["events"].sse.clients.keys()][0];
   assert.ok(res);
   assert.ok(res.socket);
   res.socket.cork(); // Include HTTP chunk framing in the socket's pending bytes.
   const closed = once(res, "close");
-  server["writeSSE"](res, "x".repeat(8 * 1024 * 1024 - res.writableLength));
+  server["events"].sse.writeSSE(res, "x".repeat(8 * 1024 * 1024 - res.writableLength));
   assert.equal(res.destroyed, true);
   await closed;
 });

@@ -22,13 +22,13 @@ import { PiStoppedError } from "./pi-rpc.js";
 import type { FileWatchRegistry } from "./file-watch.js";
 import type { getCommands } from "./session-commands.js";
 import type { TextGeneration } from "./text-generation.js";
-import { errorMessage } from "./guards.js";
+import { errorMessage, isRecord } from "./guards.js";
 
 export interface RouteServices {
   readonly sessions: SessionManager;
   readonly defaultDirectory: string;
   readonly url: string;
-  readonly body: (req: IncomingMessage) => Promise<unknown>;
+  readonly body: (req: IncomingMessage) => Promise<Record<string, unknown>>;
   readonly catalog: (directory?: string, refresh?: boolean) => Promise<Catalog>;
   readonly broadcast: (directory: string, event: OCEvent | TodoUpdated) => void;
   readonly fileWatches: FileWatchRegistry;
@@ -66,19 +66,9 @@ export function sessionDirectory(value: unknown): string {
   return value;
 }
 
-export function sessionMetadata(value: unknown): Record<string, unknown> | undefined {
-  if (value === undefined) return undefined;
-  if (typeof value !== "object" || value === null || Array.isArray(value))
-    throw new RequestBodyError(400, "metadata must be an object");
-  return Object.fromEntries(Object.entries(value));
-}
-
 /** v2 prompt bodies carry `model:{providerID, id|modelID}`; adapt to OCModelRef. */
-export function modelRefFromBody(
-  model: { providerID?: string; id?: string; modelID?: string; variant?: string } | undefined,
-  variant?: string,
-): ModelSelection | undefined {
-  if (!model || typeof model.providerID !== "string") return undefined;
+export function modelRefFromBody(model: unknown, variant?: unknown): ModelSelection | undefined {
+  if (!isRecord(model) || typeof model.providerID !== "string") return undefined;
   const modelID =
     typeof model.id === "string" ? model.id : typeof model.modelID === "string" ? model.modelID : undefined;
   if (modelID === undefined) return undefined;

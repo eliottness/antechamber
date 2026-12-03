@@ -7,6 +7,35 @@ and this project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Added
+
+- An `antechamber-bug-fix` skill in `.agents/skills/`, which OmO loads in a trusted checkout. It turns the lessons of
+  bug-fix PRs #40-#114 into a workflow (pin the surface, find the first wrong layer, write the contract, make the
+  fixture fail for the real reason, test every entry point) and a list of traps that each shipped at least once.
+
+### Changed
+
+- The server is restructured, with no change to the HTTP contract beyond the stricter input checks below. Routes
+  are declarative tables matched in order with typed path parameters, split by concern (`routes-v2-*.ts`). Errors map
+  to HTTP in one place through `HttpError`. `server.ts` is a thin composition root over a catalog cache, a git
+  branch watcher and an event hub. `SessionManager` is a facade over focused modules (conversation queue, discovery,
+  revival, prompts, models, tree operations, queued RPCs, stop notices). 283 recorded route responses match the
+  previous release byte for byte.
+- Request bodies are checked where they enter, and a wrong type now returns 400 instead of being passed on or
+  dropped: `PATCH /api/session/{id}` (`title`, `archived`, `time.archived`), question replies (`answers`,
+  `comment`), permission replies (`decision`/`reply`, `message`) and `POST /api/session/{id}/command` (`name`,
+  `text`, `id`).
+
+### Fixed
+
+- Interrupting a turn while a `!` shell command runs now sends `abort_bash` before the turn's `abort`, as OmO
+  requires. A plain `abort` does not stop a running user shell.
+- Shutting down on a busy Mac no longer fails with `spawnSync /bin/ps ETIMEDOUT`. The scan for the private OmO task
+  hosts to tear down no longer blocks the server and has a longer bound. The ownership checks before any signal are
+  unchanged.
+- Four test races that failed the suite under load are gone, and the diff tests no longer depend on the machine's
+  commit-signing setup.
+
 ## [2.0.24] - 2026-12-03
 
 ### Fixed

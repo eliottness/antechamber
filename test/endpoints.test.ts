@@ -1215,3 +1215,47 @@ test("unavailable sharing emits a user-visible session error", { timeout: 30_000
   const [event] = await Promise.all([shareError, notice]);
   assert.match(JSON.stringify(event), /Sharing is not available with OmO/);
 });
+
+test("session mutation rejects malformed fields before changing state", async (t) => {
+  const { url } = await startServer(t);
+  const id = await createSession(url);
+  const snapshot = () => fetch(`${url}/api/session/${id}`).then((r) => r.json());
+  const before = await snapshot();
+  for (const [method, path, body, name] of [
+    ["PATCH", "", { title: 42 }, "InvalidRequestError"],
+    ["PATCH", "", { time: { archived: "yesterday" } }, "InvalidRequestError"],
+    ["PATCH", "", { archived: 1 }, "InvalidRequestError"],
+    ["PATCH", "", { time: [] }, "InvalidRequestError"],
+    ["POST", "/command", { name: "help", text: null }, "BadRequestError"],
+    ["POST", "/command", { name: "help", id: false }, "BadRequestError"],
+    ["POST", "/permission/missing/reply", { reply: 3 }, "InvalidRequestError"],
+    ["POST", "/permission/missing/reply", { decision: "once", message: [] }, "InvalidRequestError"],
+    ["POST", "/permission/missing/reply", { decision: false }, "InvalidRequestError"],
+  ] as const) {
+    const response = await fetch(`${url}/api/session/${id}${path}`, { method, body: JSON.stringify(body) });
+    assert.equal(response.status, 400, JSON.stringify(body));
+    const failure: unknown = await response.json();
+    assert.ok(isRecord(failure));
+    assert.equal(failure.name, name);
+  }
+  assert.deepEqual(await snapshot(), before);
+});
+
+test("route precedence preserves session, form, encoding and method-specific fallbacks", async (t) => {
+  const { url } = await startServer(t);
+  const id = await createSession(url);
+  const session = `/api/session/${id}`;
+  for (const [method, path, status, name, message] of [
+    ["GET", "/api/session/missing/message/%", 404, "NotFoundError", "session not found: missing"],
+    ["GET", "/session/missing/message/%", 404, "NotFoundError", "session not found: missing"],
+    ["GET", `${session}/message/%`, 400, "BadRequestError", "invalid URL encoding"],
+    ["PUT", "/api/experimental/session/missing/instructions/entries/%", 400, "BadRequestError", "invalid URL encoding"],
+    ["PUT", `${session}/form/unknown/reply`, 404, "FormNotFoundError", "form not found: unknown"],
+    ["POST", `${session}/unknown`, 501, "NotImplemented", `POST ${session}/unknown not implemented`],
+    ["GET", `${session}/context`, 501, "NotImplemented", `GET ${session}/context is not implemented by this connector`],
+  ] as const) {
+    const response = await fetch(url + path, { method });
+    assert.equal(response.status, status, path);
+    assert.deepEqual(await response.json(), { name, data: { message } }, path);
+  }
+});

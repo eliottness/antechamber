@@ -8,19 +8,29 @@ This file exists because `src` scores 14: 37 files and the repo's highest export
 ```
 cli.ts (parseArgs, lazy import per command; no command framework)
  -> commands/serve.ts (unsafe-bind/auth guard, signals)
- -> server.ts AdapterServer (Http + SSE + SessionManager + catalog cache)
-    /api/event, /api/global/event -> v2 SSE
-    /api/* -> routes-v2.ts               else -> retained routes-v1.ts compatibility probes
-                                        (both take RouteServices)
- -> sessions.ts SessionManager -> pi-rpc.ts PiRpcClient (spawn `--mode rpc`, JSONL stdio)
+ -> server.ts AdapterServer (composition root: Http, EventHub, CatalogCache, BranchWatcher, SessionManager)
+    /api/event, /api/global/event -> v2 SSE (event-hub.ts; WebSocket at /api/global/event/ws)
+    /api/* -> routes-v2.ts table        else -> routes-v1.ts compatibility table
+              router.ts dispatch: first matching {method, pattern} wins; handlers get a RouteContext
+              /api/session/:id/* resolves the session (404) before routes-v2-{messages,approvals,sessions,turns}
+ -> sessions.ts SessionManager (facade) -> session-*.ts collaborators -> pi-rpc.ts PiRpcClient (JSONL stdio)
 ```
 
 ## WHERE TO LOOK
 | Task | Location | Notes |
 |------|----------|-------|
-| New/changed route | `routes-v1.ts` + `routes-v2.ts` | v2 shapes/event translator live in `v2.ts` |
+| New/changed v2 route | the `routes-v2-*.ts` table for its concern | `routes-v2.ts` only assembles; order in a table is precedence; v2 shapes/event translator live in `v2.ts` |
+| New/changed v1 route | `routes-v1.ts` | retained compatibility probes only |
+| Reading a request body | `request-body.ts` | typed readers; a wrong type is a 400 at the boundary, never an `as` cast |
+| Errors to HTTP | `http.ts` `HttpError`, `withHttpPolicy` | throw `HttpError` or a mapped domain error; do not catch per handler |
 | Shared route helpers | `route-services.ts` | model parsing, async prompt admission (204 contract) |
-| Prompt/abort/fork/revert orchestration | `sessions.ts` (about 2000 lines) | owns the conversation-operation queue |
+| Catalog/command caching, git branch, event fan-out | `catalog-cache.ts`, `branch-watcher.ts`, `event-hub.ts` | each owns its `dispose()` |
+| Session facade, create/remove, interrupt | `sessions.ts` | public API used by routes and tests; keep it stable |
+| Conversation-operation ordering | `conversation-queue.ts` | the one per-session barrier (see INVARIANTS) |
+| Prompt delivery | `session-prompts.ts` | admission, instructions, context, dispatch |
+| Compact, bash, history refresh | `session-rpc-operations.ts` | queued RPCs and the compaction retry |
+| Fork/revert orchestration | `session-tree-operations.ts` | queued; navigation itself is `session-tree.ts` |
+| Dormant sessions, lists, revival | `session-discovery.ts`, `session-revival.ts` | scan caches, adoption, saved-leaf restore |
 | Session instructions sent to the model | `instructions.ts` | pure: what the branch holds, what to send next |
 | `isRecord`, `errorMessage` | `guards.ts` | use these; do not redeclare local copies |
 | Live pi events -> OpenCode parts | `pi-event-translation.ts`, `tool-map.ts` | `toolMappers` is per-tool |
@@ -57,7 +67,7 @@ cli.ts (parseArgs, lazy import per command; no command framework)
 
 ## CONVENTIONS
 - `types.ts` holds the OpenCode v1 types (`OC*`). `v2.ts` owns the `V2*` translation shapes; `catalog.ts` has local `OCv2Model` and `OCv2Provider` interfaces. Do not mix these contracts.
-- Domain errors (`SessionTreeError`, `SessionPersistenceError`, `ApprovalInputError`) are mapped in `http.ts` to `{name, data: {message}}`. Anything else becomes `UnknownError` 500.
+- Domain errors (`ApprovalInputError`, `UpstreamProtocolError`, `VcsError`, `FileWatchError`, `WorkStatusError`, `URIError`) are mapped once in `http.ts` to `{name, data: {message}}`; an `HttpError` carries its own status and name. Anything else becomes `UnknownError` 500. The two legacy per-operation policies (fork/revert: any failure is 400 `SessionTreeError`; model selection: `unknown session:` is 404) are applied with `withHttpPolicy` around that one call.
 - Debug logging uses `debugLog` (`misc-routes.ts`), gated on `ANTECHAMBER_DEBUG`. The log file is mode 0600, and logging latches off after the first write failure.
 - Unsupported capabilities (MCP, OAuth, skills, LSP, formatter) are stubs in `misc-routes.ts`.
   Unsupported called capabilities return 400; never fabricate a successful mutation.

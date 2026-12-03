@@ -5,17 +5,60 @@ import { createHash, timingSafeEqual } from "node:crypto";
 import { ApprovalInputError } from "./approvals.js";
 import { envSetting } from "./config.js";
 import { UpstreamProtocolError } from "./pi-rpc.js";
-import { errorMessage } from "./guards.js";
+import { FileWatchError } from "./file-watch.js";
+import { VcsError } from "./vcs.js";
+import { WorkStatusError } from "./work-status.js";
+import { errorMessage, isRecord } from "./guards.js";
 
 const DEFAULT_MAX_BODY_BYTES = 10 * 1024 * 1024;
 
-export class RequestBodyError extends Error {
+export class HttpError extends Error {
   constructor(
-    readonly status: 400 | 413,
+    readonly status: number,
+    name: string,
     message: string,
   ) {
     super(message);
-    this.name = status === 413 ? "PayloadTooLargeError" : "InvalidRequestError";
+    this.name = name;
+  }
+}
+
+export class RequestBodyError extends HttpError {
+  constructor(status: 400 | 413, message: string) {
+    super(status, status === 413 ? "PayloadTooLargeError" : "InvalidRequestError", message);
+  }
+}
+
+type ErrorPolicy = "session-tree" | "shell" | { modelSelection: string };
+
+function httpError(error: unknown, policy?: ErrorPolicy): HttpError {
+  const message = errorMessage(error);
+  // These operations historically remap *every* rejection, not just domain-specific errors.
+  if (policy === "session-tree") return new HttpError(400, "SessionTreeError", message);
+  if (typeof policy === "object") {
+    console.error(`[model] ${policy.modelSelection} failed:`, message);
+    const missing = message.startsWith("unknown session:");
+    return new HttpError(missing ? 404 : 400, missing ? "NotFoundError" : "BadRequestError", message);
+  }
+  if (error instanceof HttpError) return error;
+  if (error instanceof URIError) return new HttpError(400, "BadRequestError", "invalid URL encoding");
+  if (error instanceof UpstreamProtocolError) return new HttpError(502, error.name, message);
+  if (error instanceof ApprovalInputError) return new HttpError(400, "InvalidRequestError", message);
+  if (error instanceof VcsError) return new HttpError(400, error.name, message);
+  if (error instanceof FileWatchError) return new HttpError(error.status, error.kind, message);
+  if (error instanceof WorkStatusError) {
+    const name = policy !== "shell" ? error.name : error.status === 404 ? "NotFoundError" : "UnsupportedError";
+    return new HttpError(error.status, name, message);
+  }
+  return new HttpError(500, "UnknownError", message);
+}
+
+/** Scope legacy operation-specific policies to the call, never to JSON parsing or resource lookup. */
+export async function withHttpPolicy<T>(policy: ErrorPolicy, operation: () => Promise<T>): Promise<T> {
+  try {
+    return await operation();
+  } catch (error) {
+    throw httpError(error, policy);
   }
 }
 
@@ -122,37 +165,16 @@ export class Http {
     try {
       await handle();
     } catch (err) {
-      const message = errorMessage(err);
+      const failure = httpError(err);
       if (err instanceof RequestBodyError && err.status === 413) {
         res.setHeader("Connection", "close");
         res.once("finish", () => req.destroy());
       }
-      json(
-        res,
-        err instanceof UpstreamProtocolError
-          ? 502
-          : err instanceof RequestBodyError
-            ? err.status
-            : err instanceof ApprovalInputError || err instanceof URIError
-              ? 400
-              : 500,
-        errorBody(
-          err instanceof UpstreamProtocolError
-            ? err.name
-            : err instanceof RequestBodyError
-              ? err.name
-              : err instanceof ApprovalInputError
-                ? "InvalidRequestError"
-                : err instanceof URIError
-                  ? "BadRequestError"
-                  : "UnknownError",
-          err instanceof URIError ? "invalid URL encoding" : message,
-        ),
-      );
+      json(res, failure.status, errorBody(failure.name, failure.message));
     }
   }
 
-  body(req: IncomingMessage): Promise<unknown> {
+  body(req: IncomingMessage): Promise<Record<string, unknown>> {
     if (Number(req.headers["content-length"]) > this.maxBodyBytes) {
       req.pause();
       return Promise.reject(new RequestBodyError(413, `Request body exceeds ${this.maxBodyBytes} bytes`));
@@ -194,12 +216,7 @@ export class Http {
           reject(new RequestBodyError(400, "Request body must be valid JSON"));
           return;
         }
-        if (
-          body === null ||
-          typeof body !== "object" ||
-          Array.isArray(body) ||
-          Object.getPrototypeOf(body) !== Object.prototype
-        ) {
+        if (!isRecord(body) || Object.getPrototypeOf(body) !== Object.prototype) {
           reject(new RequestBodyError(400, "Request body must be a JSON object"));
           return;
         }

@@ -1,29 +1,22 @@
-/** HTTP/SSE composition root for the OpenCode API backed by pi. */
-
-import { createHash, randomBytes } from "node:crypto";
-import { execFile } from "node:child_process";
-import { watch, type FSWatcher } from "node:fs";
+/** HTTP composition root: owns the listening socket and the lifetimes of its services. */
+import { randomBytes } from "node:crypto";
 import { createServer, type IncomingMessage, type ServerResponse, type Server } from "node:http";
-import { basename, dirname, resolve } from "node:path";
-import type { Duplex } from "node:stream";
-import { promisify } from "node:util";
+import { BranchWatcher } from "./branch-watcher.js";
+import { CatalogCache } from "./catalog-cache.js";
+import { EventHub } from "./event-hub.js";
+import { FileWatchRegistry } from "./file-watch.js";
+import { Http, HttpError } from "./http.js";
+import { LatencyMonitor } from "./latency.js";
 import { disposeMcpAgents, mcpSurfacesChanged } from "./mcp.js";
 import { debugLog } from "./misc-routes.js";
-import { SessionManager } from "./sessions.js";
-import type { TodoUpdated } from "./todo-bridge.js";
-import { catalogFingerprint, loadCatalog, type Catalog } from "./catalog.js";
-import type { OCEvent } from "./types.js";
-import { Http } from "./http.js";
-import { SSE, type SSESubscriber } from "./sse.js";
-import { handleV1 } from "./routes-v1.js";
-import { handleV2 } from "./routes-v2.js";
+import { requestDirectory } from "./request-directory.js";
 import type { RouteServices } from "./route-services.js";
-import { handleWorkStatus } from "./work-status.js";
-import { FileWatchRegistry } from "./file-watch.js";
-import { getCommands } from "./session-commands.js";
-import type { PiRpcClient } from "./pi-rpc.js";
+import { dispatch } from "./router.js";
+import { v1Routes } from "./routes-v1.js";
+import { v2Routes } from "./routes-v2.js";
+import { SessionManager } from "./sessions.js";
 import { TextGeneration } from "./text-generation.js";
-import { LatencyMonitor } from "./latency.js";
+import { handleWorkStatus } from "./routes-work-status.js";
 
 export { isLoopbackHost, serverPassword } from "./http.js";
 
@@ -37,23 +30,11 @@ interface AdapterServerOptions {
 export class AdapterServer {
   private server: Server;
   private sessions: SessionManager;
-  private sse: SSE;
-
-  private sseClients = new Map<ServerResponse, SSESubscriber>();
-  private webSocketClients = new Set<Duplex>();
-  private webSocketEvents: Array<{ id: number; directory: string; payload: OCEvent | TodoUpdated }> = [];
-  private nextWebSocketEventID = 0;
-  private catalogPromise: Promise<Catalog> | undefined;
-  private catalogExpiresAt = 0;
-  private catalogColdExpiresAt = 0;
-  private readonly commandSnapshots = new Map<string, Awaited<ReturnType<typeof getCommands>>>();
-  private readonly commandColdReads = new Map<string, { expiresAt: number; promise: ReturnType<typeof getCommands> }>();
-  private readonly branchSnapshots = new Map<string, string | undefined>();
-  private readonly branchWatchers = new Map<string, Promise<FSWatcher | undefined>>();
-  private readonly branchChecks = new Map<string, Promise<void>>();
+  private readonly events: EventHub;
+  private readonly cache: CatalogCache;
+  private readonly branches: BranchWatcher;
+  private readonly services: RouteServices;
   private readonly projectDirectories = new Set<string>();
-  private readonly fileWatches = new FileWatchRegistry((directory, event) => this.broadcast(directory, event));
-  private readonly pendingRefreshes = new Set<Promise<void>>();
   private readonly textGeneration = new TextGeneration();
   private readonly latency = new LatencyMonitor();
   private stopping = false;
@@ -62,144 +43,58 @@ export class AdapterServer {
   readonly extensionToken = randomBytes(32).toString("base64url");
   private readonly http = new Http(() => this.url, this.extensionToken);
 
-  constructor(private options: AdapterServerOptions) {
+  constructor(private readonly options: AdapterServerOptions) {
+    const publish: RouteServices["broadcast"] = (directory, event) => {
+      if (event.type === "session.idle" && !this.stopping) {
+        const session = this.sessions.get(event.properties.sessionID);
+        if (session?.pi) this.cache.settled(session.info.directory, session.pi);
+      }
+      if (event.type === "session.created" && !this.projectDirectories.has(directory)) {
+        this.projectDirectories.add(directory);
+        const now = Date.now();
+        publish(directory, {
+          type: "project.updated",
+          properties: {
+            id: directory,
+            canonical: directory,
+            time: { created: now, updated: now, active: now },
+            sandboxes: [],
+            vcs: "git",
+          },
+        });
+      }
+      this.events.broadcast(directory, event);
+    };
     this.projectDirectories.add(options.defaultDirectory);
-    this.sse = new SSE(options, this.sseClients, (id) => this.sessions.monitors.owns(id));
-    this.sessions = new SessionManager(
-      (directory, event) => this.broadcast(directory, event),
-      undefined,
-      options.defaultDirectory,
+    this.events = new EventHub(
+      options,
+      (id) => this.sessions.monitors.owns(id),
+      this.http,
+      () => this.url,
     );
-    this.sessions.onMcpSurfacesChanged = () =>
-      mcpSurfacesChanged((directory, event) => this.broadcast(directory, event));
+    this.cache = new CatalogCache(options.defaultDirectory, (dir) => this.sessions.liveClient(dir), publish);
+    this.branches = new BranchWatcher(publish);
+    this.sessions = new SessionManager(publish, undefined, options.defaultDirectory);
+    this.sessions.onMcpSurfacesChanged = () => mcpSurfacesChanged(publish);
+    const owner = this;
+    this.services = {
+      get sessions() {
+        return owner.sessions;
+      },
+      defaultDirectory: options.defaultDirectory,
+      get url() {
+        return owner.url;
+      },
+      body: (req) => this.http.body(req),
+      catalog: (dir, refresh) => this.cache.catalog(dir, undefined, refresh ? "read" : "cached"),
+      broadcast: publish,
+      fileWatches: new FileWatchRegistry(publish),
+      commands: (dir) => this.cache.commands(dir),
+      vcsBranch: (dir) => this.branches.current(dir),
+      textGeneration: this.textGeneration,
+    };
     this.server = createServer((req, res) => void this.route(req, res));
-    this.server.on("upgrade", (req, socket, head) => this.handleUpgrade(req, socket, head));
-  }
-
-  private catalog(
-    directory = this.options.defaultDirectory,
-    client?: PiRpcClient,
-    mode: "cached" | "read" | "settled" = "cached",
-  ): Promise<Catalog> {
-    // A live session's agent can only refresh an existing snapshot: its get_state reports that session's
-    // selected model, so the first snapshot (and the configured default) always comes from a fresh agent.
-    const pi = this.catalogPromise === undefined ? undefined : (client ?? this.sessions.liveClient(directory));
-    if (
-      this.catalogPromise !== undefined &&
-      (this.catalogExpiresAt === Infinity ||
-        (mode !== "settled" &&
-          (Date.now() < this.catalogExpiresAt ||
-            (pi === undefined && (mode === "cached" || Date.now() < this.catalogColdExpiresAt)))))
-    )
-      return this.catalogPromise;
-    const previous = this.catalogPromise;
-    this.catalogExpiresAt = Infinity;
-    this.catalogColdExpiresAt = Date.now() + 60_000;
-    this.catalogPromise = (
-      pi === undefined || previous === undefined
-        ? loadCatalog(directory)
-        : previous.then((last) => loadCatalog(directory, pi, last))
-    )
-      .then(async (current) => {
-        this.catalogExpiresAt = Date.now() + 5_000;
-        this.catalogColdExpiresAt = Date.now() + 60_000;
-        if (previous !== undefined) {
-          const last = await previous;
-          if (catalogFingerprint(last) !== catalogFingerprint(current)) {
-            this.broadcast(directory, { type: "provider.updated", properties: {} });
-            this.broadcast(directory, { type: "model.updated", properties: {} });
-          }
-        }
-        return current;
-      })
-      .catch((err: unknown) => {
-        this.catalogExpiresAt = Date.now() + 5_000;
-        console.error("[catalog] failed to load models from pi:", err);
-        if (previous === undefined) {
-          // An unsuccessful first read established no snapshot to rate-limit or refresh.
-          this.catalogPromise = undefined;
-          this.catalogColdExpiresAt = 0;
-        }
-        return previous ?? { providers: [], defaults: {} };
-      });
-    return this.catalogPromise;
-  }
-
-  private async commands(directory: string, client?: PiRpcClient, refresh = false): ReturnType<typeof getCommands> {
-    const pi = client ?? this.sessions.liveClient(directory);
-    const cold = this.commandColdReads.get(directory);
-    if (pi === undefined && cold !== undefined && Date.now() < cold.expiresAt) return cold.promise;
-    const request = getCommands(directory, pi, refresh);
-    if (pi === undefined) this.commandColdReads.set(directory, { expiresAt: Date.now() + 60_000, promise: request });
-    const commands = await request;
-    const previous = this.commandSnapshots.get(directory);
-    this.commandSnapshots.set(directory, commands);
-    this.commandColdReads.set(directory, { expiresAt: Date.now() + 60_000, promise: Promise.resolve(commands) });
-    if (previous !== undefined && JSON.stringify(previous) !== JSON.stringify(commands))
-      this.broadcast(directory, { type: "command.updated", properties: {} });
-    return commands;
-  }
-
-  private watchBranch(directory: string): Promise<FSWatcher | undefined> {
-    if (this.stopping) return Promise.resolve(undefined);
-    const existing = this.branchWatchers.get(directory);
-    if (existing !== undefined) return existing;
-    const pending = promisify(execFile)("git", ["rev-parse", "--git-path", "HEAD"], {
-      cwd: directory,
-      timeout: 3000,
-    })
-      .then(({ stdout }) => {
-        if (this.stopping) return undefined;
-        const head = resolve(directory, stdout.trim());
-        const watcher = watch(dirname(head), (_event, name) => {
-          if (this.stopping || (name !== null && name.toString() !== basename(head))) return;
-          void this.vcsBranch(directory);
-        });
-        watcher.on("error", () => {
-          watcher.close();
-          this.branchWatchers.delete(directory);
-        });
-        watcher.unref();
-        return watcher;
-      })
-      .catch(() => {
-        this.branchWatchers.delete(directory);
-        return undefined;
-      });
-    this.branchWatchers.set(directory, pending);
-    return pending;
-  }
-
-  private vcsBranch(directory: string): Promise<string | undefined> {
-    const pending = this.branchChecks.get(directory) ?? Promise.resolve();
-    const current = pending.then(() => this.readBranch(directory));
-    this.branchChecks.set(
-      directory,
-      current.then(() => undefined),
-    );
-    return current;
-  }
-
-  private async readBranch(directory: string): Promise<string | undefined> {
-    if (this.stopping) return this.branchSnapshots.get(directory);
-    await this.watchBranch(directory);
-    let branch: string | undefined;
-    try {
-      const { stdout } = await promisify(execFile)("git", ["symbolic-ref", "--short", "HEAD"], {
-        cwd: directory,
-        timeout: 3000,
-      });
-      branch = stdout.trim() || undefined;
-    } catch {
-      branch = undefined;
-    }
-    if (this.branchSnapshots.has(directory) && this.branchSnapshots.get(directory) !== branch)
-      this.broadcast(directory, {
-        type: "vcs.branch.updated",
-        properties: branch === undefined ? {} : { branch },
-      });
-    this.branchSnapshots.set(directory, branch);
-    return branch;
+    this.server.on("upgrade", (req, socket) => this.events.upgrade(req, socket));
   }
 
   async start(): Promise<void> {
@@ -224,20 +119,12 @@ export class AdapterServer {
   async stop(): Promise<void> {
     this.stopping = true;
     this.latency.stop();
-    await this.textGeneration.dispose();
-    await Promise.all([...this.pendingRefreshes]);
-    const branchWatchers = [...this.branchWatchers.values()];
-    this.branchWatchers.clear();
-    await Promise.all(this.branchChecks.values());
-    for (const watcher of await Promise.all([...branchWatchers, ...this.branchWatchers.values()])) watcher?.close();
-    this.branchWatchers.clear();
+    await Promise.all([this.branches.dispose(), this.textGeneration.dispose(), this.cache.dispose()]);
     // Stop admission before ending SSE: its clients can reconnect while the
     // session RPC groups and private task hosts are still being disposed.
     const closed = new Promise<void>((resolve) => this.server.close(() => resolve()));
-    this.sse.close();
-    this.fileWatches.close();
-    for (const socket of this.webSocketClients) socket.destroy();
-    this.webSocketClients.clear();
+    this.events.dispose();
+    this.services.fileWatches.close();
     try {
       await Promise.all([this.sessions.disposeAll(), disposeMcpAgents()]);
     } finally {
@@ -246,151 +133,6 @@ export class AdapterServer {
       await closed;
     }
   }
-
-  // ---------------------------------------------------------------
-  // SSE
-  // ---------------------------------------------------------------
-
-  private broadcast(directory: string, event: OCEvent | TodoUpdated): void {
-    if (event.type === "session.idle" && !this.stopping) {
-      const session = this.sessions.get(event.properties.sessionID);
-      if (session?.pi !== undefined) {
-        const reads = [
-          ...(this.catalogPromise === undefined ? [] : [this.catalog(session.info.directory, session.pi, "settled")]),
-          ...(this.commandSnapshots.has(session.info.directory)
-            ? [this.commands(session.info.directory, session.pi, true)]
-            : []),
-        ];
-        if (reads.length > 0) {
-          const refresh = Promise.all(reads)
-            .then(() => undefined)
-            .catch((error: unknown) => console.error("[catalog] live refresh failed:", error));
-          this.pendingRefreshes.add(refresh);
-          void refresh.finally(() => this.pendingRefreshes.delete(refresh));
-        }
-      }
-    }
-    if (event.type === "session.created" && !this.projectDirectories.has(directory)) {
-      this.projectDirectories.add(directory);
-      const now = Date.now();
-      this.broadcast(directory, {
-        type: "project.updated",
-        properties: {
-          id: directory,
-          canonical: directory,
-          time: { created: now, updated: now, active: now },
-          sandboxes: [],
-          vcs: "git",
-        },
-      });
-    }
-    this.sse.broadcast(directory, event);
-    this.broadcastWebSocket(directory, event);
-  }
-
-  private writeSSE(res: ServerResponse, frame: string): boolean {
-    return this.sse.writeSSE(res, frame);
-  }
-
-  private handleSSE(req: IncomingMessage, res: ServerResponse, directory?: string): void {
-    const lastEventID = req.headers["last-event-id"];
-    this.sse.handleSSE(
-      res,
-      { ...(directory !== undefined ? { directory } : {}) },
-      Array.isArray(lastEventID) ? lastEventID[0] : lastEventID,
-      this.writeSSE.bind(this),
-    );
-  }
-
-  private handleUpgrade(req: IncomingMessage, socket: Duplex, _head: Buffer): void {
-    const url = new URL(req.url ?? "/", this.url);
-    if (url.pathname !== "/api/global/event/ws") {
-      this.rejectUpgrade(socket, 404, "Not Found");
-      return;
-    }
-    if (!this.http.allowsUpgrade(req)) {
-      this.rejectUpgrade(socket, 403, "Forbidden");
-      return;
-    }
-    const keyHeader = req.headers["sec-websocket-key"];
-    const key = Array.isArray(keyHeader) ? keyHeader[0] : keyHeader;
-    if (req.headers["sec-websocket-version"] !== "13" || typeof key !== "string") {
-      this.rejectUpgrade(socket, 400, "Bad Request");
-      return;
-    }
-    const accept = createHash("sha1").update(`${key}258EAFA5-E914-47DA-95CA-C5AB0DC85B11`).digest("base64");
-    socket.write(
-      [
-        "HTTP/1.1 101 Switching Protocols",
-        "Upgrade: websocket",
-        "Connection: Upgrade",
-        `Sec-WebSocket-Accept: ${accept}`,
-        "",
-        "",
-      ].join("\r\n"),
-    );
-    this.webSocketClients.add(socket);
-    socket.once("close", () => this.webSocketClients.delete(socket));
-    socket.once("error", () => this.webSocketClients.delete(socket));
-
-    const cursor = Number(url.searchParams.get("lastEventId"));
-    const replayReset =
-      Number.isSafeInteger(cursor) && cursor >= 0 && cursor < this.nextWebSocketEventID - this.webSocketEvents.length;
-    this.writeWebSocket(socket, { type: "ready", ...(replayReset ? { replayReset: true } : {}) });
-    if (!Number.isSafeInteger(cursor) || cursor < 0) return;
-    for (const event of this.webSocketEvents) {
-      if (event.id > cursor) this.writeWebSocketEvent(socket, event);
-    }
-  }
-
-  private rejectUpgrade(socket: Duplex, status: number, message: string): void {
-    socket.end(`HTTP/1.1 ${status} ${message}\r\nConnection: close\r\n\r\n`);
-  }
-
-  private broadcastWebSocket(directory: string, payload: OCEvent | TodoUpdated): void {
-    const event = { id: ++this.nextWebSocketEventID, directory, payload };
-    this.webSocketEvents.push(event);
-    if (this.webSocketEvents.length > 1024) this.webSocketEvents.shift();
-    for (const socket of this.webSocketClients) this.writeWebSocketEvent(socket, event);
-  }
-
-  private writeWebSocketEvent(
-    socket: Duplex,
-    event: { id: number; directory: string; payload: OCEvent | TodoUpdated },
-  ): void {
-    this.writeWebSocket(socket, {
-      type: "event",
-      eventId: String(event.id),
-      directory: event.directory,
-      scope: "global",
-      payload: event.payload,
-    });
-  }
-
-  private writeWebSocket(socket: Duplex, frame: Record<string, unknown>): void {
-    if (socket.destroyed || !socket.writable) {
-      this.webSocketClients.delete(socket);
-      return;
-    }
-    const payload = Buffer.from(JSON.stringify(frame));
-    const header =
-      payload.length < 126
-        ? Buffer.from([0x81, payload.length])
-        : payload.length <= 0xffff
-          ? Buffer.from([0x81, 126, payload.length >> 8, payload.length & 0xff])
-          : (() => {
-              const value = Buffer.alloc(10);
-              value[0] = 0x81;
-              value[1] = 127;
-              value.writeBigUInt64BE(BigInt(payload.length), 2);
-              return value;
-            })();
-    socket.write(Buffer.concat([header, payload]));
-  }
-
-  // ---------------------------------------------------------------
-  // Router
-  // ---------------------------------------------------------------
 
   private async route(req: IncomingMessage, res: ServerResponse): Promise<void> {
     debugLog(`[http] ${req.method} ${(req.url ?? "/").split("?")[0]}`);
@@ -401,53 +143,28 @@ export class AdapterServer {
     const url = new URL(req.url ?? "/", this.url);
     const path = url.pathname.replace(/\/+$/, "") || "/";
     const method = req.method ?? "GET";
-    const directoryQuery =
-      url.searchParams.get("directory") ??
-      url.searchParams.get("location[directory]") ??
-      url.searchParams.get("location");
-    const directoryHeader = req.headers["x-opencode-directory"];
-    const encodedDirectory = Array.isArray(directoryHeader) ? directoryHeader[0] : directoryHeader;
-    const directoryEncodingHeader = req.headers["x-opencode-directory-encoding"];
-    const directoryEncoding = Array.isArray(directoryEncodingHeader)
-      ? directoryEncodingHeader[0]
-      : directoryEncodingHeader;
-    let headerDirectory = encodedDirectory;
-    if (
-      encodedDirectory !== undefined &&
-      (directoryEncoding?.toLowerCase() === "uri" || /^(?:%|[a-z]%3a)/i.test(encodedDirectory))
-    ) {
-      headerDirectory = decodeURIComponent(encodedDirectory);
-    }
-    const directory = directoryQuery ?? headerDirectory ?? this.options.defaultDirectory;
-
+    const selected = requestDirectory(req, url);
+    const directory = selected ?? this.options.defaultDirectory;
     if (method === "GET" && (path === "/api/event" || path === "/api/global/event")) {
-      // OpenChamber 2.3.2 opens one unscoped /api/event as its global hub (captured);
-      // only an explicit directory selector scopes the stream.
-      this.handleSSE(req, res, directoryQuery === null && headerDirectory === undefined ? undefined : directory);
+      this.events.subscribe(req, res, selected);
       return;
     }
-
     if (path.startsWith("/antechamber/work-status/")) {
       await handleWorkStatus(this.sessions, req, res, url, method);
       return;
     }
-
-    const services: RouteServices = {
-      sessions: this.sessions,
-      defaultDirectory: this.options.defaultDirectory,
-      url: this.url,
-      body: (request) => this.http.body(request),
-      catalog: (dir, refresh) => this.catalog(dir, undefined, refresh === true ? "read" : "cached"),
-      broadcast: (dir, event) => this.broadcast(dir, event),
-      fileWatches: this.fileWatches,
-      commands: (dir) => this.commands(dir),
-      vcsBranch: (dir) => this.vcsBranch(dir),
-      textGeneration: this.textGeneration,
+    const context = {
+      services: this.services,
+      req,
+      res,
+      url,
+      path,
+      method,
+      directory,
+      withLocation: (data: unknown) => ({ location: { directory }, data }),
     };
-    if (path === "/api" || path.startsWith("/api/")) {
-      await handleV2(services, req, res, url, path, method, directory);
-      return;
-    }
-    await handleV1(services, req, res, url, path, method, directory);
+    const routes = path === "/api" || path.startsWith("/api/") ? v2Routes : v1Routes;
+    if (!(await dispatch(routes, context, method, path)))
+      throw new HttpError(404, "NotFoundError", `no route: ${method} ${path}`);
   }
 }

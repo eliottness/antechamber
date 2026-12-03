@@ -52,9 +52,9 @@ test("shutdown leaves no Git HEAD watcher from a queued branch read", { timeout:
   assert.ok(watcher);
   const close = t.mock.method(watcher, "close");
   // Gate the existing queue at the review probe's actual shutdown clear boundary.
-  server["branchChecks"].set(root, release.promise);
-  const queued = server["vcsBranch"](root);
-  const watchers = server["branchWatchers"];
+  server["branches"]["branchChecks"].set(root, release.promise);
+  const queued = server["branches"].current(root);
+  const watchers = server["branches"]["branchWatchers"];
   const clear = watchers.clear.bind(watchers);
   t.mock.method(watchers, "clear", () => {
     clear();
@@ -71,13 +71,13 @@ test("shutdown leaves no Git HEAD watcher from a queued branch read", { timeout:
 
 test("a pending Git HEAD lookup cannot allocate a watcher after stopping", { timeout: 5_000 }, async (t) => {
   const { root, server, watches, stop } = await branchServer(t);
-  const lookup = server["watchBranch"](root);
+  const lookup = server["branches"]["watchBranch"](root);
 
   await stop();
   await lookup;
 
   assert.equal(watches.mock.callCount(), 0, "a Git lookup started before stop must not allocate after it");
-  assert.equal(server["branchWatchers"].size, 0);
+  assert.equal(server["branches"]["branchWatchers"].size, 0);
 });
 
 test("busy shutdown completes while the SSE client tries to reconnect during disposal", {

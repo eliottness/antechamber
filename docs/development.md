@@ -18,13 +18,38 @@ One line per module in `src/`:
 | `commands/help.ts` | Command and option reference printed by help |
 | `pidfd.ts` | Shared bounded Python/Linux pidfd capability probe for doctor and session-host teardown |
 | `server.ts` | `AdapterServer` composition root: service wiring, request dispatch, start/stop/url |
-| `http.ts` | Shared HTTP body reader, JSON/error responses, authentication, origin checks, and CORS |
+| `http.ts` | Shared HTTP body reader, `HttpError`, the one domain-error-to-HTTP mapping, JSON/error responses, authentication, origin checks, and CORS |
+| `router.ts` | Ordered route tables: typed `:param` patterns decoded after a full match, `?` opaque segments, trailing `*` subtrees |
+| `route-context.ts` | The per-request `RouteContext` / `SessionContext` handlers receive, and their route factories |
+| `request-body.ts` | Typed request-body field readers that reject a wrong type with 400 at the boundary |
+| `request-directory.ts` | Resolves a request's directory from `?directory=`, `location`, or the `x-opencode-directory` header |
+| `catalog-cache.ts` | Model catalog and command snapshots: cold/warm expiry, live refresh, and change events |
+| `branch-watcher.ts` | Git branch reads and `HEAD` watchers behind `vcs.branch.updated` |
+| `event-hub.ts` | Event fan-out to SSE and the `/api/global/event/ws` WebSocket: upgrade, framing, bounded replay |
 | `sse.ts` | SSE subscriber registry, v1/v2 framing, bounded replay, heartbeat, backpressure, and teardown |
 | `route-services.ts` | Shared route service contract, model parsing, async prompt admission, and compatibility version |
-| `routes-v1.ts` | OpenCode v1 HTTP routes, receiving session, catalog, body-reader, and event services |
-| `routes-v2.ts` | OpenCode v2 `/api/*` HTTP routes and route-specific response adapters |
+| `routes-v1.ts` | OpenCode v1 compatibility routes (route table) |
+| `routes-v2.ts` | Assembles the OpenCode v2 `/api/*` route table; resolves the session before its sub-routes |
+| `routes-v2-catalog.ts` | v2 info, location, config, provider, model, agent, command, skill, plugin, credential, integration, generation |
+| `routes-v2-workspace.ts` | v2 shells, file search and watch, VCS, projects, debug location, web search, usage stubs |
+| `routes-v2-sessions.ts` | v2 session collection (list paging, create, active) and per-session read/update/delete/view/todo |
+| `routes-v2-turns.ts` | v2 prompt, context, command, shell, compact, interrupt, fork/revert, agent and model |
+| `routes-v2-messages.ts` | v2 message timeline (compaction records, idle boundaries, subagent reports), single message, inbox, diff |
+| `routes-v2-approvals.ts` | v2 permissions, questions and forms, per session and per directory |
+| `routes-work-status.ts` | `/antechamber/work-status` routes for the OmO Work section |
 | `v2.ts` | OpenCode v2 API translation layer (session/message shapes, v2 event translator) |
-| `sessions.ts` | `SessionManager`: registry, persistence, lifecycle, prompt/abort/fork/revert orchestration |
+| `sessions.ts` | `SessionManager` facade: collaborator wiring, create/remove, interrupt, live event entry point, shutdown |
+| `managed-session.ts` | The grouped `ManagedSession` state (re-exported from `sessions.ts`) |
+| `conversation-queue.ts` | The per-session conversation-operation barrier and the caller wait an abort can release |
+| `session-discovery.ts` | Scan caches, session lists, dormant adoption, deep-link lookup, native file resolution |
+| `session-revival.ts` | Serialized agent revival, saved-leaf restoration, failure cleanup |
+| `session-message-cache.ts` | History freshness, reparsing, local-card retention, usage reconciliation |
+| `session-metadata.ts` | Native titles, metadata updates, instructions, registry writes and ownership markers |
+| `session-models.ts` | Live model selection, thinking-level reconciliation, model-change events |
+| `session-prompts.ts` | Prompt preparation, publication, instruction and context delivery, dispatch and tree binding |
+| `session-tree-operations.ts` | Queued fork, revert, unrevert and commit: client transfer and events (navigation itself is `session-tree.ts`) |
+| `session-rpc-operations.ts` | Compaction admission and retry, queued RPC dispatch (compact, bash), native history refresh |
+| `session-stop-notices.ts` | Agent-stop reporting, per-client deduplication, transcript replay |
 | `instructions.ts` | Session instructions as hidden `antechamber.instructions` messages: what the branch holds and the next delivery |
 | `guards.ts` | Shared `isRecord` guard and `errorMessage` for values parsed from RPC, JSONL and request bodies |
 | `session-history.ts` | Reconstructs OpenCode messages, stable parts, and pending inputs from pi JSONL history |
