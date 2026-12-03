@@ -701,6 +701,52 @@ test("a child transcript found after its fallback announces none of its old comp
   );
 });
 
+test("a child transcript found after its fallback removes the fallback messages clients already saw", async (t) => {
+  const { manager, parent, store, bus, events } = setup(t);
+  const child = liveRecord(store);
+  rmSync(child.path);
+  start(manager, parent, { category: "quick", task_summary: "Child", prompt: "work" });
+  result(manager, parent, { task_id: "st_child", status: "running" }, "", false);
+  const childID = ocIdFor("st_child");
+  const fallback = (manager.messages(childID) ?? []).map((message) => message.info.id);
+  assert.match(texts(manager.messages(childID)), /Full transcript is unavailable/);
+  assert.ok(
+    fallback.every((id) => events.some((event) => event.type === "message.updated" && event.properties.info.id === id)),
+  );
+  const from = events.length;
+
+  const found = eventWhen(
+    bus,
+    (event) =>
+      event.type === "message.part.updated" &&
+      event.properties.part.type === "text" &&
+      event.properties.part.text === "child reply",
+  );
+  put(child.path, transcript("child reply"));
+  put(`${child.recordPath}.tmp`, child.data);
+  renameSync(`${child.recordPath}.tmp`, child.recordPath);
+  await found;
+
+  const listed = (manager.messages(childID) ?? []).map((message) => message.info.id);
+  // Ids are positional: a real message at a fallback's position replaces it in place, any other is gone.
+  const stale = fallback.filter((id) => !listed.includes(id));
+  assert.ok(stale.length > 0);
+  const removed = events
+    .slice(from)
+    .flatMap((event) => (event.type === "message.removed" ? [event.properties.messageID] : []));
+  assert.deepEqual(removed, stale);
+  const translator = new V2EventTranslator();
+  const cancelled = events
+    .slice(from)
+    .flatMap((event) => translator.translate("/w", event))
+    .filter((frame) => frame.type === "session.inbox.cancelled")
+    .map((frame) => [frame.data.sessionID, frame.data.inboxID]);
+  assert.deepEqual(
+    cancelled,
+    stale.map((id) => [childID, id]),
+  );
+});
+
 test("a child whose last step failed ends its v2 execution as failed", async (t) => {
   const { manager, parent, store, bus, events } = setup(t);
   const child = liveRecord(store);

@@ -1086,6 +1086,12 @@ export class SubagentBridge {
     if (publish) {
       const before = new Map(state.previousMessages.map((message) => [message.info.id, JSON.stringify(message)]));
       const messages = child.session.messages ?? [];
+      // A transcript found after the fallback replaces its messages; clients keep what they saw until told otherwise.
+      const kept = new Set(messages.map((message) => message.info.id));
+      for (const message of state.previousMessages) {
+        if (kept.has(message.info.id)) continue;
+        this.emit(directory, { type: "message.removed", properties: { sessionID, messageID: message.info.id } });
+      }
       for (const [index, message] of messages.entries()) {
         if (before.get(message.info.id) === JSON.stringify(message)) continue;
         this.emit(directory, { type: "message.updated", properties: { info: message.info } });
