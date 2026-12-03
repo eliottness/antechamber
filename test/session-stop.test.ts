@@ -49,7 +49,7 @@ async function stopServer(t: TestContext, fixture: string) {
   return { server, id: data.id, session: `/api/session/${data.id}`, pi, request, native };
 }
 
-test("a prompt admitted while a shell Stop is answered keeps its permission request", {
+test("a prompt sent while a shell Stop is answered keeps its permission request", {
   timeout: 20_000,
 }, async (t) => {
   const { server, id, session, pi, request, native } = await stopServer(t, "fake-omo.mjs");
@@ -59,16 +59,16 @@ test("a prompt admitted while a shell Stop is answered keeps its permission requ
   await dispatched;
   const held = native("fixture_abort_held");
   const interrupt = request("POST", `${session}/interrupt`);
-  // The shell has stopped (abort_bash went first) and its queue slot is free; the turn abort is still unanswered.
   await held;
+  // The turn abort is unanswered and the shell still holds the queue: the prompt waits behind it.
   const asked = once(pi, "extension_ui_request", { signal: AbortSignal.timeout(15_000) });
   assert.equal((await request("POST", `${session}/prompt`, { text: "pending-permission" })).status, 200);
-  await asked;
-  assert.equal(server["sessions"].permissions(id).length, 1);
   await pi.command({ type: "fixture_release_abort" });
   assert.equal((await interrupt).status, 200);
   assert.equal((await shell).status, 204);
-  // The Stop owned only what was pending when it was pressed: the new turn's request is still answerable.
+  await asked;
+  assert.equal(server["sessions"].permissions(id).length, 1);
+  // Stop's cleanup ran before the prompt could start, so the new turn's request is still answerable.
   const listed = (await (await request("GET", `${session}/permission`)).json()) as { data: Array<{ id: string }> };
   assert.deepEqual(
     listed.data.map((permission) => permission.id),

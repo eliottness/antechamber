@@ -583,16 +583,10 @@ export class SessionManager {
     const s = this.get(sessionId);
     if (!s) return false;
     s.abortRequests = (s.abortRequests ?? 0) + 1;
-    // Stop owns what is pending now. Once a user shell stops, the next queued turn can start while this abort is
-    // still being answered; its permission requests and task calls are not this Stop's to cancel.
-    const approvals = s.approvals?.snapshot();
-    const calls = this.subagents.openCalls(sessionId);
-    // A plain abort does not stop user bash, so abort_bash goes first.
-    const shellOnly = s.cancelShell !== undefined && s.pi?.working !== true;
-    s.cancelShell?.();
     if (s.pi !== undefined) {
-      // A user shell alone sets the session busy, but no model turn ran and OmO sends no agent_idle to clear the
-      // flag: it would mark the next turn interrupted.
+      // A user shell alone sets the session busy, but no model turn runs and OmO sends no agent_idle to clear the
+      // flag (native pi probe 2026-12-03): it would mark the next turn interrupted.
+      const shellOnly = s.cancelShell !== undefined && !s.pi.working;
       if (s.status.type !== "idle" && !shellOnly) s.interruptRequested = true;
       try {
         // OmO answers a plain abort before the turn stops; OpenChamber stages a revert (or forks) as soon as the
@@ -604,9 +598,12 @@ export class SessionManager {
         throw error;
       }
     }
-    if (approvals !== undefined) s.approvals?.cancelSnapshot(approvals);
+    // The turn has stopped, and the shell's queue slot is still held: no later turn has started yet. A plain abort
+    // does not stop user bash, so the shell gets its own abort_bash now.
+    s.cancelShell?.();
+    s.approvals?.cancelAll();
     // Background tasks outlive an abort; OmO itself cancels the ones the turn was waiting on.
-    this.subagents.finishCalls(sessionId, true, calls);
+    this.subagents.finishCalls(sessionId, true);
     return true;
   }
 

@@ -7,7 +7,9 @@ import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import test, { type TestContext } from "node:test";
+import type { Catalog } from "../src/catalog.js";
 import { CatalogCache } from "../src/catalog-cache.js";
+import { HttpError } from "../src/http.js";
 import { AdapterServer } from "../src/server.js";
 import { SessionManager } from "../src/sessions.js";
 
@@ -95,26 +97,39 @@ test("a catalog read admitted while stopping reuses the snapshot instead of star
   assert.equal(await cache.catalog(), snapshot);
 });
 
-test("a draining catalog cache starts no read and waits for the reads in flight", async () => {
+test("a draining catalog cache waits for its agent reads, starts none, and never answers empty", async () => {
+  const loaded = Promise.withResolvers<Catalog>();
+  let reads = 0;
   const cache = new CatalogCache(
     "/nowhere",
     () => undefined,
     () => undefined,
+    {
+      catalog: () => {
+        reads++;
+        return loaded.promise;
+      },
+      commands: async () => {
+        reads++;
+        return [];
+      },
+    },
   );
-  const inFlight = Promise.withResolvers<void>();
-  cache["track"](inFlight.promise);
+  const first = cache.catalog();
   let drained = false;
   const disposing = cache.dispose().then(() => {
     drained = true;
   });
-  // A cold catalog or first command read would spawn an agent; while draining both answer from what is known.
-  assert.deepEqual(await cache.catalog(), { providers: [], defaults: {} });
-  assert.deepEqual(await cache.commands("/nowhere"), []);
-  assert.equal(cache["reads"].size, 1, "draining reads must not start a new agent read");
-  assert.equal(drained, false, "dispose must wait for the read already in flight");
-  inFlight.resolve();
+  // The cold read already in flight is reused; a first command read has nothing known and must not start an agent.
+  assert.equal(cache.catalog(), cache["catalogPromise"]);
+  await assert.rejects(cache.commands("/nowhere"), (error) => error instanceof HttpError && error.status === 503);
+  assert.equal(reads, 1, "a draining cache must not start another agent read");
+  assert.equal(drained, false, "dispose must wait for the agent read already in flight");
+  const catalog = { providers: [], defaults: { fake: "fake-model" } };
+  loaded.resolve(catalog);
   await disposing;
   assert.equal(drained, true);
+  assert.equal(await first, catalog);
 });
 
 test("a pending Git HEAD lookup cannot allocate a watcher after stopping", { timeout: 5_000 }, async (t) => {

@@ -56,7 +56,9 @@ cli.ts (parseArgs, lazy import per command; no command framework)
   Code that already owns the queue must not enqueue recursively. An abort releases the HTTP waiter but not the ordering barrier.
 - Revert only changes conversation context. It never restores files, takes snapshots or computes diffs. Unknown messageIDs are rejected with 400 before any navigation.
 - A fork reply does not carry the new identity, so read `get_state.sessionId/sessionFile` afterwards.
-- To cancel a user shell, send `abort_bash` first. Plain `abort` does not stop a running `bash` RPC.
+- To cancel a user shell, send `abort_bash`: plain `abort` does not stop a running `bash` RPC. Stop sends the turn's
+  `abort` first and `abort_bash` after it, while the shell still holds the queue, so no later turn starts before Stop's
+  cleanup (`cancelAll`) runs.
 - Adapter-authored cards (shell output, notices, error cards) live only in memory.
   They are never matched to JSONL entries, never sent to the model, and do not survive a restart.
   One exception: the agent-stop notice (`msg_agentstop_<time>`) is rebuilt from the registry's `lastStop` until the next prompt.

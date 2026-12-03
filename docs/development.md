@@ -91,8 +91,9 @@ One line per module in `src/`:
 
 It has its own `tsconfig.json` (DOM and Node) and shares the root toolchain: `npm run build` bundles it with
 esbuild (`npm run build:extension` alone), and `npm run typecheck`, `npm run lint` and `npm test` cover it. The
-bundles (`panel/main.js`, `status/main.js`, `service/main.js`, `runtime/launcher.js`) are gitignored but listed in
-the package's `files`; all four bundles are committed (see the root AGENTS.md NOTES). See [extensions/antechamber/README.md](../extensions/antechamber/README.md).
+bundles (`panel/main.js`, `status/main.js`, `service/main.js`, `runtime/launcher.js`) are committed, because
+OpenChamber installs the extension by cloning the repository and never builds (see the root AGENTS.md NOTES), and
+they are listed in the package's `files`. See [extensions/antechamber/README.md](../extensions/antechamber/README.md).
 
 ## Testing
 

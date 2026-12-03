@@ -1,7 +1,16 @@
 import { catalogFingerprint, loadCatalog, type Catalog } from "./catalog.js";
 import type { PiRpcClient } from "./pi-rpc.js";
 import type { RouteServices } from "./route-services.js";
+import { HttpError } from "./http.js";
 import { getCommands } from "./session-commands.js";
+
+/** The agent reads behind the cache; injected so tests can gate them. */
+export interface CatalogLoaders {
+  readonly catalog: typeof loadCatalog;
+  readonly commands: typeof getCommands;
+}
+
+const shuttingDown = () => new HttpError(503, "ServiceUnavailableError", "antechamber is shutting down");
 
 /** Catalog and command baselines are never populated by a background timer. */
 export class CatalogCache {
@@ -19,6 +28,7 @@ export class CatalogCache {
     private readonly defaultDirectory: string,
     private readonly liveClient: (directory: string) => PiRpcClient | undefined,
     private readonly broadcast: RouteServices["broadcast"],
+    private readonly load: CatalogLoaders = { catalog: loadCatalog, commands: getCommands },
   ) {}
 
   catalog(
@@ -27,7 +37,8 @@ export class CatalogCache {
     mode: "cached" | "read" | "settled" = "cached",
   ): Promise<Catalog> {
     // Once shutdown starts, a read answers from what is known instead of starting an agent that could outlive it.
-    if (this.draining) return this.catalogPromise ?? Promise.resolve({ providers: [], defaults: {} });
+    // With nothing known it fails: an empty catalog would read as "no models", and OpenChamber caches that.
+    if (this.draining) return this.catalogPromise ?? Promise.reject(shuttingDown());
     // A live session's agent can only refresh an existing snapshot: its get_state reports that session's
     // selected model, so the first snapshot (and the configured default) always comes from a fresh agent.
     const pi = this.catalogPromise === undefined ? undefined : (client ?? this.liveClient(directory));
@@ -44,8 +55,8 @@ export class CatalogCache {
     this.catalogColdExpiresAt = Date.now() + 60_000;
     this.catalogPromise = (
       pi === undefined || previous === undefined
-        ? loadCatalog(directory)
-        : previous.then((last) => loadCatalog(directory, pi, last))
+        ? this.load.catalog(directory)
+        : previous.then((last) => this.load.catalog(directory, pi, last))
     )
       .then(async (current) => {
         this.catalogExpiresAt = Date.now() + 5_000;
@@ -76,8 +87,12 @@ export class CatalogCache {
     const pi = client ?? this.liveClient(directory);
     const cold = this.commandColdReads.get(directory);
     if (pi === undefined && cold !== undefined && Date.now() < cold.expiresAt) return cold.promise;
-    if (this.draining) return cold?.promise ?? this.commandSnapshots.get(directory) ?? [];
-    const request = this.track(getCommands(directory, pi, refresh));
+    if (this.draining) {
+      const known = cold?.promise ?? this.commandSnapshots.get(directory);
+      if (known === undefined) throw shuttingDown();
+      return known;
+    }
+    const request = this.track(this.load.commands(directory, pi, refresh));
     if (pi === undefined) this.commandColdReads.set(directory, { expiresAt: Date.now() + 60_000, promise: request });
     const commands = await request;
     const previous = this.commandSnapshots.get(directory);

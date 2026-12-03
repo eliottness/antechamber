@@ -497,8 +497,7 @@ export async function runShellCommand(context: ShellCommandContext): Promise<She
     streaming?.off("event", onOutput);
     clearTimeout(flush);
     delete session.cancelShell;
-    // A model turn admitted beside the shell is still running: its own agent_idle returns the session to idle.
-    if (session.pi?.working !== true) setShellStatus(context, "idle");
+    setShellStatus(context, "idle");
     await sessions.update(session.info.id, {});
   }
 }

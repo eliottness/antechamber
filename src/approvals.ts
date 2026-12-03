@@ -198,25 +198,6 @@ export class ApprovalBridge {
     this.clear(this.sessionID, true);
   }
 
-  /** The requests pending now, for a cancellation that must not reach requests raised after it. */
-  snapshot(): ReadonlySet<string> {
-    return new Set(this.pending.keys());
-  }
-
-  /** Cancel the requests of a `snapshot()` that are still pending; later ones are left alone. */
-  cancelSnapshot(keys: ReadonlySet<string>): void {
-    for (const [key, p] of this.pending) {
-      if (!keys.has(key)) continue;
-      this.rememberSettled(p.request.requestId);
-      p.context.send({ type: "extension_ui_response", id: p.request.id, cancelled: true });
-      this.remove(p, true);
-      if (p.request.toolCallId !== undefined) {
-        this.questionCalls.get(p.context.sessionID)?.delete(p.request.toolCallId);
-        this.followups.get(p.context.sessionID)?.delete(p.request.toolCallId);
-      }
-    }
-  }
-
   permissions(sessionID?: string, directory?: string): PermissionRequest[] {
     return [...this.pending.values()]
       .filter(

@@ -30,17 +30,11 @@ and this project uses [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
-- Stopping a running `!` shell command now sends `abort_bash` before `abort`, as OmO requires (a plain `abort`
-  does not stop a user shell).
-- Stop now cancels only what was pending when it was pressed. A prompt sent while the Stop is still being answered
-  keeps its permission requests, and a repeated Stop no longer cancels a later turn's requests. A question or
-  permission left from before a shell still ends with the Stop, so the conversation can be reverted right after it.
-- The prompt after a stopped shell is no longer reported as interrupted. OmO sends no idle event when no model turn
-  ran, so the interrupt flag stayed set until the next turn ended.
-- A session whose model turn runs beside a `!` shell stays busy after the shell ends, instead of showing as idle
-  while the model still works.
-- Shutdown no longer leaves a catalog or command agent running. Reads that start while the server stops answer from
-  what is already known, and shutdown waits for the reads already in flight.
+- The prompt after a stopped `!` shell command is no longer reported as interrupted. OmO sends no idle event when
+  no model turn ran, so the interrupt flag stayed set until the next turn ended.
+- Shutdown no longer leaves a catalog or command agent running. Shutdown waits for the reads already in flight, and
+  a read that starts while the server stops answers from what is already known, or with 503 when nothing is known
+  yet, never with an empty list that OpenChamber would cache.
 - Shutting down on a busy Mac no longer fails with `spawnSync /bin/ps ETIMEDOUT`. The scan for the private OmO task
   hosts to tear down no longer blocks the server, and the 5 s grace period before SIGKILL now counts the time each
   scan takes. The ownership checks before any signal are unchanged.

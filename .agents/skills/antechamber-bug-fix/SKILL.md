@@ -9,9 +9,11 @@ AGENTS.md "VERIFYING A FIX" is the gate: reproduce on the reported session,
 lock with a test that fails without the fix, show "after" on the same surface,
 put the evidence in the PR, and check what is running after the release. This
 skill adds what the last 50 bug-fix PRs taught about getting there the first
-time. The sample is the 50 most recent merged PRs that fix a reported product
-defect, judged by substance rather than title (so #110 counts, test-only and
-perf PRs do not), merged before 2026-12-03: #41 to #114. Several fixes came in
+time. The sample is the 50 highest-numbered merged PRs that fix a reported
+product defect, judged by substance rather than title (so #110 counts, test-only
+and perf PRs do not), as of PR #116 on 2026-12-03: #41 to #114, the last merged
+2026-12-03 09:55 UTC. It is ordered by PR number, which is opening order, not
+merge order. Several fixes came in
 chains, because the first fix covered one path of several: #71 -> #73,
 #79 -> #81, #64 -> #66, #68 -> #69, #104 -> #111 -> #113, #41 -> #42,
 #62 -> #63, and #53 -> #54, where the fix itself introduced the next bug.

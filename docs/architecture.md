@@ -163,7 +163,8 @@ results while retaining adapter-local notices. Branch advancement still requires
 a descendant of the saved selection; a staged revert remains pinned.
 Live RPC-owned history continues to use its event-driven cache.
 
-A session list (`GET /api/session`, `GET /api/session/:id/children`) returns
+A session list (`GET /api/session`, including `?parentID=` for a parent's children, and v1
+`GET /session/:id/children`) returns
 registry rows through `sessions.peek` and does not load history or hydrate
 children (#97). A task child's retained transcript, cost and token totals load
 when that child session is read (`get`, `subagents.restore`) or when its list
@@ -396,14 +397,17 @@ aborts the active user-shell execution. Probes on 2026-10-13 with
   10 milliseconds. Both observed sleep PIDs were gone after `abort_bash`.
   A cancelled result can omit `exitCode`; the adapter normalizes it to `null`.
 
-2026-12-03: stopping a running user `!` shell sends `abort_bash` and then
-`abort` (`src/sessions.ts` `abort`). When no model turn runs, OmO answers the
-abort without `agent_idle` (native pi probe with extensions off: after the
-shell and the interrupt, `get_state.isStreaming` was false and no `agent_idle`
-arrived), so antechamber marks nothing interrupted: the flag would otherwise stay
-set and mark the next turn interrupted. Stop cancels only what was pending when it was pressed:
-the approvals in `ApprovalBridge.snapshot`/`cancelSnapshot` and the subagent
-calls in `SubagentBridge.openCalls`.
+2026-12-03: Stop on a running user `!` shell sends the turn's `abort`
+(`awaitIdle`), then `abort_bash`, then cancels the pending approvals and task
+calls (`src/sessions.ts` `abort`). The shell holds the conversation queue until
+it ends, so no later turn starts before that cleanup. When no model turn runs,
+OmO answers the abort without `agent_idle` (native pi probe with extensions
+off: after the shell and the interrupt, `get_state.isStreaming` was false and no
+`agent_idle` arrived), so antechamber does not mark the session interrupted
+when only a shell ran (`PiRpcClient.working`): the flag would otherwise stay set
+and mark the next turn interrupted. Sending `abort_bash` first, which would
+release the queue early, was tried for v2.1 and reverted: the next turn could
+then start before Stop's cleanup, which cancelled its permission requests.
 
 The connector dispatches `abort_bash` for an active shell before ordinary
 `abort`, releases its correlated bash waiter immediately, and emits an error
