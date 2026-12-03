@@ -584,18 +584,20 @@ export class SessionManager {
     if (!s) return false;
     s.abortRequests = (s.abortRequests ?? 0) + 1;
     if (s.pi !== undefined) {
+      const shellRunning = s.cancelShell !== undefined;
       if (s.status.type !== "idle") s.interruptRequested = true;
       try {
         // OmO answers a plain abort before the turn stops; OpenChamber stages a revert (or forks) as soon as the
         // interrupt answers, so wait for agent_idle (sent ahead of this answer) up to OmO's default grace.
         const response = await s.pi.command({ type: "abort", awaitIdle: true });
         if (!response.success) throw new Error(response.error ?? "pi abort failed");
-        // A stopped run's agent_idle consumes the flag, ahead of this answer or after it (a deferred continuation can
-        // follow agent_end). Still set once no run awaits its agent_idle and no `idle: false` receipt came means no
-        // run was stopped: a user shell alone, for which OmO sends no agent_idle (native pi probe 2026-12-03). Left
-        // set, it would mark the next turn interrupted.
+        // A user shell stopped with no native run behind it: OmO sends no agent_idle to consume the flag (native pi
+        // probe 2026-12-03), and left set it would mark the next turn interrupted. A stopped run's agent_idle consumes
+        // it, ahead of this answer or after it (a deferred continuation follows agent_end), so a run still awaiting
+        // its agent_idle keeps it; so does every other busy state, as in v2.0.24.
         const receipt = isRecord(response.data) ? response.data : undefined;
-        if (s.interruptRequested && s.pi.settled && receipt?.idle !== false) delete s.interruptRequested;
+        if (shellRunning && s.interruptRequested && s.pi.settled && receipt?.idle !== false)
+          delete s.interruptRequested;
       } catch (error) {
         delete s.interruptRequested;
         throw error;

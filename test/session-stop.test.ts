@@ -92,6 +92,8 @@ test("a Stop during a deferred continuation is reported interrupted", { timeout:
     (event) => event.type === "session.execution.interrupted" || event.type === "session.execution.succeeded",
   );
   assert.equal((await request("POST", `${session}/interrupt`)).status, 200);
+  // The run's agent_idle comes only now, after the abort answer, as a deferred continuation's does.
+  await pi.command({ type: "fixture_release_idle" });
   assert.equal((await outcome).type, "session.execution.interrupted");
 });
 
@@ -112,6 +114,16 @@ test("a Stop with a queued shell still marks a turn whose agent_start has not ar
   );
   assert.equal((await request("POST", `${session}/interrupt`)).status, 200);
   assert.equal((await outcome).type, "session.execution.interrupted");
+});
+
+test("a Stop of busy work other than a shell keeps the interrupt for that work", { timeout: 20_000 }, async (t) => {
+  const { server, id, session, request } = await stopServer(t, "fake-omo-endpoints.mjs");
+  const managed = server["sessions"].get(id);
+  assert.ok(managed);
+  // An extension command waiting on ctx.ui.input: busy, no shell, no native run, and no agent_idle after the abort.
+  managed.status = { type: "busy" };
+  assert.equal((await request("POST", `${session}/interrupt`)).status, 200);
+  assert.equal(managed.interruptRequested, true, "the cancelled command still ends interrupted, as in v2.0.24");
 });
 
 test("a shell Stop cancels a question that was pending before it", { timeout: 20_000 }, async (t) => {

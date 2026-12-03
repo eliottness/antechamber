@@ -21,6 +21,7 @@ let holdAbort = false;
 let heldAbort;
 // After `fixture_end_run`, the next abort is answered before the run's agent_idle.
 let idleAfterAbort = false;
+let idleHeld = false;
 // A pending-* prompt leaves its turn running until finish_pending_turn or abort.
 let turnRunning = false;
 // A plain abort's quiesce (agent_end, agent_idle) that has not been sent yet.
@@ -343,10 +344,15 @@ input.on("line", (line) => {
     idleAfterAbort = true;
   }
   if (command.type === "abort" && idleAfterAbort) {
+    // The answer goes out first; agent_idle waits for `fixture_release_idle`, so it cannot arrive with the answer.
     idleAfterAbort = false;
+    idleHeld = true;
     send({ type: "response", id: command.id, command: "abort", success: true, data: {} });
-    send({ type: "agent_idle" });
     return;
+  }
+  if (command.type === "fixture_release_idle" && idleHeld) {
+    idleHeld = false;
+    send({ type: "agent_idle" });
   }
   if (command.type === "fixture_release_abort" && heldAbort !== undefined) {
     send({ type: "response", id: heldAbort.id, command: "abort", success: true, data: {} });

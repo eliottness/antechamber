@@ -86,16 +86,43 @@ test("a branch read admitted while stopping answers with the known branch", { ti
 });
 
 test("a catalog read admitted while stopping reuses the snapshot instead of starting an agent", async () => {
+  let reads = 0;
+  const snapshot = { providers: [], defaults: { fake: "fake-model" } };
   const cache = new CatalogCache(
     "/nowhere",
     () => undefined,
     () => undefined,
+    {
+      catalog: async () => {
+        reads++;
+        return snapshot;
+      },
+      commands: async () => [],
+    },
   );
-  const snapshot = { providers: [], defaults: {} };
-  cache["catalogPromise"] = Promise.resolve(snapshot);
-  cache["catalogExpiresAt"] = Date.now() + 60_000;
+  await cache.catalog();
+  cache["catalogExpiresAt"] = 0;
   await cache.dispose();
   assert.equal(await cache.catalog(), snapshot);
+  assert.equal(reads, 1, "an expired snapshot must not start an agent during shutdown");
+});
+
+test("a draining catalog read after a failed first read is unavailable, not empty", async () => {
+  const cache = new CatalogCache(
+    "/nowhere",
+    () => undefined,
+    () => undefined,
+    {
+      catalog: async () => {
+        throw new Error("first catalog read failed");
+      },
+      commands: async () => [],
+    },
+  );
+  // Outside shutdown a failed first read still answers an empty catalog, as in v2.0.24.
+  assert.deepEqual(await cache.catalog(), { providers: [], defaults: {} });
+  await cache.dispose();
+  await assert.rejects(cache.catalog(), (error) => error instanceof HttpError && error.status === 503);
 });
 
 test("a draining catalog cache waits for its agent reads, starts none, and never answers empty", async () => {
@@ -121,8 +148,8 @@ test("a draining catalog cache waits for its agent reads, starts none, and never
   const disposing = cache.dispose().then(() => {
     drained = true;
   });
-  // The cold read already in flight is reused; a first command read has nothing known and must not start an agent.
-  assert.equal(cache.catalog(), cache["catalogPromise"]);
+  // Nothing has loaded yet: neither a catalog nor a first command read may start an agent or answer empty.
+  await assert.rejects(cache.catalog(), (error) => error instanceof HttpError && error.status === 503);
   await assert.rejects(cache.commands("/nowhere"), (error) => error instanceof HttpError && error.status === 503);
   assert.equal(reads, 1, "a draining cache must not start another agent read");
   assert.equal(drained, false, "dispose must wait for the agent read already in flight");
@@ -200,6 +227,28 @@ test("dispose waits for a command read already in flight", async () => {
   loaded.resolve([]);
   await Promise.all([reading, disposing]);
   assert.equal(drained, true);
+});
+
+test("a draining command read ignores a failed cold read that has not expired", async () => {
+  let fail = false;
+  const cache = new CatalogCache(
+    "/nowhere",
+    () => undefined,
+    () => undefined,
+    {
+      catalog: async () => ({ providers: [], defaults: {} }),
+      commands: async () => {
+        if (fail) throw new Error("transient get_commands failure");
+        return [{ name: "fixture", description: "", template: "" as const }];
+      },
+    },
+  );
+  const good = await cache.commands("/nowhere");
+  cache["commandColdReads"].set("/nowhere", { expiresAt: 0, promise: Promise.resolve(good) });
+  fail = true;
+  await assert.rejects(cache.commands("/nowhere"), /transient get_commands failure/);
+  await cache.dispose();
+  assert.deepEqual(await cache.commands("/nowhere"), good);
 });
 
 test("a pending Git HEAD lookup cannot allocate a watcher after stopping", { timeout: 5_000 }, async (t) => {

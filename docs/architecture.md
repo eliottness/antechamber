@@ -380,8 +380,11 @@ OpenChamber 2.x reverts a running session by interrupting it and staging the
 revert as soon as the interrupt answers (`session-actions.ts`
 `revertToMessage`). With a plain abort the stage met a session still marked
 busy and was refused with 400, so the revert never happened. The connector
-therefore sends `abort` with `awaitIdle: true`: the interrupt route answers
-after `agent_idle` has set the session idle.
+therefore sends `abort` with `awaitIdle: true`, so the interrupt route answers
+after OmO's `agent_idle` when OmO sends one within its grace. That narrows the
+window but does not close it: a revert sent right after the answer can still
+meet a session marked busy and get 400 (review of PR #116, on v2.0.24 and
+v2.1 alike).
 
 ### User shell cancellation and extension commands
 
@@ -403,15 +406,17 @@ calls (`src/sessions.ts` `abort`). The shell holds the conversation queue until
 it ends, so no later turn starts before that cleanup. When no model turn runs,
 OmO answers the abort without `agent_idle` (native pi probe with extensions
 off: after the shell and the interrupt, `get_state.isStreaming` was false and no
-`agent_idle` arrived). A stopped run's `agent_idle` consumes the interrupt
-flag, ahead of the abort answer or after it: a deferred continuation can follow
-`agent_end`, and its `agent_idle` then comes after the answer (native pi
-2026.11.30-2). So antechamber clears a flag still set at the answer only when no
-run awaits its `agent_idle` and no compaction runs (`PiRpcClient.settled`), and
-the receipt does not say `idle: false`. Left set, it would mark the next turn
-interrupted. Two earlier rules were tried and dropped: judging before the abort
-(a turn whose `agent_start` had not arrived looked like a shell alone), and
-judging by an active run (a deferred continuation looked finished). Sending
+`agent_idle` arrived). So when a user shell was running at Stop, antechamber
+clears an interrupt flag still set at the abort answer if no native run awaits
+its `agent_idle` and no compaction runs (`PiRpcClient.settled`) and the receipt
+does not say `idle: false`; left set, it would mark the next turn interrupted.
+A stopped run's `agent_idle` consumes the flag, ahead of the answer or after it
+(a deferred continuation follows `agent_end`, native pi 2026.11.30-2), so such a
+run keeps it. Every other busy state (a turn, an extension command waiting on
+`ctx.ui.input`, a compaction) keeps v2.0.24's behavior. Three broader rules were
+tried in review and dropped, because each mislabelled a stopped turn or command
+as succeeded: judging before the abort, judging by an active run, and clearing
+for any busy state. Sending
 `abort_bash` first, which would release the queue early, was tried for v2.1 and
 reverted: the next turn could then start before Stop's cleanup, which cancelled
 its permission requests.
