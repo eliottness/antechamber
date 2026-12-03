@@ -80,7 +80,7 @@ export class BranchWatcher {
     this.branchWatchers.clear();
     await Promise.all(this.branchChecks.values());
     for (const watcher of await Promise.all(watchers)) watcher?.close();
+    // Snapshots stay: a request admitted before the listener closes still answers with the known branch.
     this.branchChecks.clear();
-    this.branchSnapshots.clear();
   }
 }

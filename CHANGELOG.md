@@ -22,14 +22,17 @@ and this project uses [Semantic Versioning](https://semver.org/).
   revival, prompts, models, tree operations, queued RPCs, stop notices). 283 recorded route responses match the
   previous release byte for byte.
 - Request bodies are checked where they enter, and a wrong type now returns 400 instead of being passed on or
-  dropped: `PATCH /api/session/{id}` (`title`, `archived`, `time.archived`), question replies (`answers`,
+  dropped, on four routes: `PATCH /api/session/{id}` (`title`, `archived`, `time`, `time.archived`, all checked even
+  when a valid `archived` is present), question replies (`answers`,
   `comment`), permission replies (`decision`/`reply`, `message`) and `POST /api/session/{id}/command` (`name`,
   `text`, `id`).
 
 ### Fixed
 
-- Interrupting a turn while a `!` shell command runs now sends `abort_bash` before the turn's `abort`, as OmO
-  requires. A plain `abort` does not stop a running user shell.
+- Stopping a running `!` shell command now sends `abort_bash` before `abort`, as OmO requires (a plain `abort`
+  does not stop a user shell). The prompt after the stopped shell is no longer reported as interrupted. OmO sends no
+  idle event when no model turn ran, so the old interrupt flag stayed set until the next turn ended. A prompt sent
+  right after the stop also keeps its permission requests.
 - Shutting down on a busy Mac no longer fails with `spawnSync /bin/ps ETIMEDOUT`. The scan for the private OmO task
   hosts to tear down no longer blocks the server and has a longer bound. The ownership checks before any signal are
   unchanged.

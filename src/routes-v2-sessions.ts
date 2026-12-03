@@ -49,10 +49,11 @@ function followsCursor(session: V2Session, cursor: V2SessionCursor, order: "asc"
   return order === "asc" ? comparison > 0 : comparison < 0;
 }
 
-function sessionPage(infos: readonly V2Session[], query: URLSearchParams) {
+/** Sorts `infos` in place: callers pass the list they just built for this request. */
+function sessionPage(infos: V2Session[], query: URLSearchParams) {
   const order = query.get("order") === "asc" ? "asc" : "desc";
   const limit = numberParam(query.get("limit"));
-  let sessions = infos.toSorted((left, right) => compareSessions(left, right, order));
+  let sessions = infos.sort((left, right) => compareSessions(left, right, order));
   const cursor = decodeSessionCursor(query.get("cursor"));
   if (cursor !== undefined) sessions = sessions.filter((session) => followsCursor(session, cursor, order));
   const page = limit !== undefined ? sessions.slice(0, limit) : sessions;

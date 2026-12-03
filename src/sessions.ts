@@ -21,7 +21,7 @@ import { resolvePiFile, SessionDiscovery } from "./session-discovery.js";
 import { parsePiSessionText } from "./session-history.js";
 import { stopSessionHosts } from "./session-hosts.js";
 import { SessionMessageCache } from "./session-message-cache.js";
-import { SessionMetadata } from "./session-metadata.js";
+import { SessionMetadata, type SessionPatch } from "./session-metadata.js";
 import { SessionModels } from "./session-models.js";
 import { SessionPrompts } from "./session-prompts.js";
 import { SessionRevival, type PiState } from "./session-revival.js";
@@ -467,15 +467,7 @@ export class SessionManager {
     return true;
   }
 
-  update(
-    sessionId: string,
-    patch: {
-      title?: string | undefined;
-      archived?: number | undefined;
-      metadata?: Record<string, unknown> | undefined;
-      agent?: string | undefined;
-    },
-  ): Promise<OCSession | undefined> {
+  update(sessionId: string, patch: SessionPatch): Promise<OCSession | undefined> {
     return this.metadata.update(sessionId, patch);
   }
 
@@ -591,8 +583,19 @@ export class SessionManager {
     const s = this.get(sessionId);
     if (!s) return false;
     s.abortRequests = (s.abortRequests ?? 0) + 1;
-    // A turn abort does not stop user bash. Dispatch abort_bash before waiting for the agent to go idle.
-    s.cancelShell?.();
+    const shell = s.cancelShell;
+    if (shell !== undefined) {
+      // A user shell is the only work: the conversation queue admits no turn beside it. A plain abort does not stop
+      // bash, so abort_bash goes first. No model turn ran, so nothing is marked interrupted (OmO sends no agent_idle
+      // to clear it) and no turn state is cleaned up: the next queued turn can start as soon as the shell stops, and
+      // that cleanup would cancel its permission requests.
+      shell();
+      if (s.pi !== undefined) {
+        const response = await s.pi.command({ type: "abort", awaitIdle: true });
+        if (!response.success) throw new Error(response.error ?? "pi abort failed");
+      }
+      return true;
+    }
     if (s.pi !== undefined) {
       if (s.status.type !== "idle") s.interruptRequested = true;
       try {

@@ -14,6 +14,14 @@ interface SessionMetadataServices {
   readonly writeRecord: SessionStore["set"];
 }
 
+/** The fields a session update may change; an absent field keeps its current value. */
+export interface SessionPatch {
+  title?: string | undefined;
+  archived?: number | undefined;
+  metadata?: Record<string, unknown> | undefined;
+  agent?: string | undefined;
+}
+
 export class SessionMetadata {
   constructor(private readonly services: SessionMetadataServices) {}
 
@@ -35,15 +43,7 @@ export class SessionMetadata {
    * (SDK v2 session.update); `title` is only touched when actually sent,
    * otherwise an archive-only PATCH would blank the title.
    */
-  async update(
-    sessionId: string,
-    patch: {
-      title?: string | undefined;
-      archived?: number | undefined;
-      metadata?: Record<string, unknown> | undefined;
-      agent?: string | undefined;
-    },
-  ): Promise<OCSession | undefined> {
+  async update(sessionId: string, patch: SessionPatch): Promise<OCSession | undefined> {
     const s = this.services.get(sessionId);
     if (!s) return undefined;
     if (patch.agent !== undefined && !getExposedAgentNames().includes(patch.agent))

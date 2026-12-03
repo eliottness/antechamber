@@ -96,10 +96,8 @@ export class CatalogCache {
     }
   }
 
+  /** Drains live refreshes. Snapshots stay: requests admitted before the listener closes still read them. */
   async dispose(): Promise<void> {
     await Promise.all(this.pendingRefreshes);
-    this.commandSnapshots.clear();
-    this.commandColdReads.clear();
-    this.catalogPromise = undefined;
   }
 }

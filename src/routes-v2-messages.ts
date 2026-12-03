@@ -50,7 +50,7 @@ function messagePage(timeline: V2Message[], url: URL) {
   const order = url.searchParams.get("order");
   const limit = numberParam(url.searchParams.get("limit"));
   let messages = timeline;
-  if (order !== "asc") messages = messages.toReversed(); // v2 default is newest-first
+  if (order !== "asc") messages.reverse(); // v2 default is newest-first; the timeline is this request's own array
   const cursor = url.searchParams.get("cursor");
   if (cursor !== null) {
     const boundary = messages.findIndex((message) => message.id === cursor);

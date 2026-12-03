@@ -140,6 +140,8 @@ export const turnRoutes = [
   sessionRoute("POST", "/command", async ({ services, req, res, sessionId, managed }) => {
     const body = await services.body(req);
     const delivery = readDelivery(body);
+    // Attachments are adapted before the name is checked, so their errors keep precedence over a missing name.
+    const parts = [...parsePromptParts(body.parts), ...v2PromptParts("", body.files, body.agents)];
     // Preserve the legacy input-error response from parseSlashCommand.
     if (typeof body.name !== "string" || (body.text !== undefined && typeof body.text !== "string"))
       throw new HttpError(400, "BadRequestError", "command is required");
@@ -150,7 +152,7 @@ export const turnRoutes = [
       command: body.name,
       arguments: body.text ?? "",
       messageID,
-      parts: [...parsePromptParts(body.parts), ...v2PromptParts("", body.files, body.agents)],
+      parts,
       delivery,
     });
     if (result.kind === "input") {

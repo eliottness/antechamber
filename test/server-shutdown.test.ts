@@ -7,6 +7,7 @@ import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import test, { type TestContext } from "node:test";
+import { CatalogCache } from "../src/catalog-cache.js";
 import { AdapterServer } from "../src/server.js";
 import { SessionManager } from "../src/sessions.js";
 
@@ -67,6 +68,31 @@ test("shutdown leaves no Git HEAD watcher from a queued branch read", { timeout:
   assert.equal(watchers.size, 0, "stop leaked a branch watcher created by an already-queued read");
   assert.equal(close.mock.callCount(), 1, "stop must close the existing native watcher");
   assert.equal(watches.mock.callCount(), 1, "the queued read must not allocate a watcher while stopping");
+});
+
+test("a branch read admitted while stopping answers with the known branch", { timeout: 5_000 }, async (t) => {
+  const { root, server, stop } = await branchServer(t);
+  assert.deepEqual(await (await fetch(`${server.url}/api/vcs`)).json(), {
+    location: { directory: root },
+    data: { provider: "git", branch: { current: "main" } },
+  });
+  // Drain before the listener closes: a request still admitted then must not lose what the server already knew.
+  await server["branches"].dispose();
+  assert.equal(await server["branches"].current(root), "main");
+  await stop();
+});
+
+test("a catalog read admitted while stopping reuses the snapshot instead of starting an agent", async () => {
+  const cache = new CatalogCache(
+    "/nowhere",
+    () => undefined,
+    () => undefined,
+  );
+  const snapshot = { providers: [], defaults: {} };
+  cache["catalogPromise"] = Promise.resolve(snapshot);
+  cache["catalogExpiresAt"] = Date.now() + 60_000;
+  await cache.dispose();
+  assert.equal(await cache.catalog(), snapshot);
 });
 
 test("a pending Git HEAD lookup cannot allocate a watcher after stopping", { timeout: 5_000 }, async (t) => {

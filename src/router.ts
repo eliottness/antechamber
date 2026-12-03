@@ -7,6 +7,9 @@ type ParamNames<Path extends string> = Path extends `${infer First}/${infer Rest
     : never;
 
 type HandlerResult<T = void> = T | Promise<T>;
+/** A function type, not a method: its parameters are checked strictly, so a handler cannot ask for a param the
+ * pattern does not declare. */
+type Handler<C, P> = (context: C, params: P, rest: string) => HandlerResult | HandlerResult<false | undefined>;
 type Method = "GET" | "POST" | "PUT" | "PATCH" | "DELETE" | "*";
 type Params = Readonly<Record<string, string>>;
 
@@ -21,7 +24,7 @@ export interface Route<C, P extends Params = Params> {
 export type RouteFactory<C> = <const Path extends string>(
   method: Method | readonly Method[],
   pattern: Path,
-  handler: Route<C, Record<ParamNames<Path>, string>>["handler"],
+  handler: Handler<C, Readonly<Record<ParamNames<Path>, string>>>,
 ) => Route<C>;
 
 export function defineRoute<C>(beforeParams?: (context: C) => void): RouteFactory<C> {

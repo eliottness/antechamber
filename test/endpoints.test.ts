@@ -550,6 +550,8 @@ test("abort cancels a pending shell within ten seconds and tolerates repeated in
   await Promise.all([cancelled, idle, abortBashDispatched]);
   assert.ok(performance.now() - started < 10_000);
   assert.equal(server["sessions"].get(sessionId)?.status.type, "idle");
+  // No model turn ran, and OmO answers the abort without agent_idle: a stale flag would mark the next turn interrupted.
+  assert.equal(server["sessions"].get(sessionId)?.interruptRequested, undefined);
   assert.doesNotMatch(JSON.stringify(server["sessions"].messages(sessionId)), /echo SECOND/);
   const resumed = await fetch(`${url}/api/session/${sessionId}/shell`, {
     method: "POST",
@@ -1226,6 +1228,11 @@ test("session mutation rejects malformed fields before changing state", async (t
     ["PATCH", "", { time: { archived: "yesterday" } }, "InvalidRequestError"],
     ["PATCH", "", { archived: 1 }, "InvalidRequestError"],
     ["PATCH", "", { time: [] }, "InvalidRequestError"],
+    // A valid boolean `archived` does not excuse a malformed legacy `time` beside it.
+    ["PATCH", "", { archived: true, time: [], title: "renamed" }, "InvalidRequestError"],
+    ["PATCH", "", { archived: false, time: { archived: "no" } }, "InvalidRequestError"],
+    // Attachments are adapted before the command name is checked (the previous release's precedence).
+    ["POST", "/command", { files: 42 }, "InvalidRequestError"],
     ["POST", "/command", { name: "help", text: null }, "BadRequestError"],
     ["POST", "/command", { name: "help", id: false }, "BadRequestError"],
     ["POST", "/permission/missing/reply", { reply: 3 }, "InvalidRequestError"],
