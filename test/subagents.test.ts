@@ -2143,22 +2143,29 @@ test("a repeated omo.task.updated row only changing live progress emits and save
   const row = { task_id: "st_quiet", status: "running", residency_state: "resident", updated_at: data.updated_at };
   await snapshot(parent, [{ ...row, live_progress: { tool_calls: 1 } }]);
   assert.equal(h.manager.statuses()[ocIdFor("st_quiet")]?.type, "busy");
-  const store = h.manager.subagents["store"];
+  const bridge = h.manager.subagents;
+  const store = bridge["store"];
   const set = store.set.bind(store);
   let saves = 0;
-  // Count saves that change this task's row. Other rows, and same-content saves (macOS rechecks a watched task
-  // directory once FSEvents is live, FSEVENTS_STARTUP_RECHECK_MS), are not rewrites of this task.
+  // Count saves that change this task's row, not same-content saves or writes for other tasks.
   store.set = (...args: Parameters<typeof set>) => {
     const before = JSON.stringify(store.get(args[0]));
     const result = set(...args);
     if (args[0] === ocIdFor("st_quiet") && JSON.stringify(store.get(args[0])) !== before) saves++;
     return result;
   };
-  const before = h.events.length;
+  const observe = bridge.observe.bind(bridge);
+  const effects: Array<{ events: number; saves: number }> = [];
+  t.mock.method(bridge, "observe", (...args: Parameters<typeof observe>) => {
+    // The RPC round trip can overlap a filesystem refresh. Only measure the work of handling this snapshot.
+    const eventsBefore = h.events.length;
+    const savesBefore = saves;
+    observe(...args);
+    effects.push({ events: h.events.length - eventsBefore, saves: saves - savesBefore });
+  });
   await snapshot(parent, [{ ...row, live_progress: { tool_calls: 2 } }]);
-  assert.equal(h.events.length, before, "an unchanged task publishes nothing");
-  assert.equal(saves, 0, "an unchanged task does not rewrite the registry");
-  assert.equal(h.manager.subagents["children"].get(ocIdFor("st_quiet"))?.task.details.live_progress, undefined);
+  assert.deepEqual(effects, [{ events: 0, saves: 0 }], "an unchanged task neither publishes nor rewrites the registry");
+  assert.equal(bridge["children"].get(ocIdFor("st_quiet"))?.task.details.live_progress, undefined);
 });
 
 test("a final response OmO truncated in a snapshot does not replace the full one", async (t) => {

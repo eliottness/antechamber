@@ -29,14 +29,18 @@ const generationLog = (event) => {
 };
 generationLog("spawn");
 process.on("exit", () => generationLog("exit"));
-// Watch for the release before logging the event a test waits on: the test releases as soon as it reads that line,
-// and a release written before the watch exists is never seen (issue #95).
+// Subscribe before looking for the release; a file created before watch delivery is still a release (issue #95).
 function released(action) {
-  const watcher = watch(process.cwd(), (_event, file) => {
-    if (file?.toString() !== "release-generation") return;
+  const path = join(process.cwd(), "release-generation");
+  let done = false;
+  const check = () => {
+    if (done || !existsSync(path)) return;
+    done = true;
     watcher.close();
     action();
-  });
+  };
+  const watcher = watch(process.cwd(), check);
+  check();
 }
 if (process.env.FAKE_OMO_SPAWN_LOG) appendFileSync(process.env.FAKE_OMO_SPAWN_LOG, `${process.pid}\n`);
 const catalogState = () => {
@@ -119,7 +123,7 @@ input.on("line", (line) => {
       return;
     case "get_entries":
       if (holdEntries && noSession) {
-        released(() => reply(command, true, { entries }));
+        // The release let the turn finish; hold this separate RPC until the test cancels the agent.
         generationLog("read");
         return;
       }

@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
+import childProcess from "node:child_process";
 import { createHash } from "node:crypto";
+import { syncBuiltinESMExports } from "node:module";
 import test, { type TestContext } from "node:test";
 import {
   createDarwinHostStopper,
@@ -186,6 +188,38 @@ test("darwin teardown reports a ps failure instead of skipping silently", async 
     },
   });
   await assert.rejects(stopper(OWNED), /ps: timed out/);
+});
+
+test("darwin teardown lets the event loop run while awaiting a slow process scan", async (t) => {
+  // Simulate a ps that cannot answer its caller until another event loop turn.
+  t.mock.method(childProcess, "execFileSync", () => {
+    throw Object.assign(new Error("spawnSync /bin/ps ETIMEDOUT"), { code: "ETIMEDOUT" });
+  });
+  let rows = [leader()];
+  t.mock.method(
+    childProcess,
+    "execFile",
+    (_file: string, _args: readonly string[], _options: object, callback: (error: null, stdout: string) => void) => {
+      setImmediate(() => callback(null, `${rows.map(psLine).join("\n")}\n`));
+    },
+  );
+  syncBuiltinESMExports();
+  t.after(() => {
+    t.mock.restoreAll();
+    syncBuiltinESMExports();
+  });
+
+  const signals: Array<[number, NodeJS.Signals]> = [];
+  await createDarwinHostStopper({
+    cwdOf: () => "/project",
+    realpath: (path) => path,
+    signal: (pid, signal) => {
+      signals.push([pid, signal]);
+      rows = [];
+    },
+    delay: async () => undefined,
+  })(OWNED);
+  assert.deepEqual(signals, [[4242, "SIGTERM"]]);
 });
 
 test("darwin is selected without probing python and without warning", async (t: TestContext) => {

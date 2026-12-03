@@ -1,4 +1,4 @@
-import { execFileSync } from "node:child_process";
+import { execFile, execFileSync } from "node:child_process";
 import type { ProcessIdentity, ProcessTable } from "./proc-table.js";
 
 /**
@@ -11,6 +11,7 @@ import type { ProcessIdentity, ProcessTable } from "./proc-table.js";
 export type PsRunner = (args: readonly string[]) => string;
 
 const PS_TIMEOUT_MS = 2_000;
+const HOST_SCAN_TIMEOUT_MS = 10_000;
 const PS_MAX_BUFFER = 8 * 1024 * 1024;
 const PS_COLUMNS = "pid=,pgid=,stat=,lstart=";
 
@@ -27,7 +28,7 @@ interface PsEntry extends ProcessIdentity {
  * has the same shape. LC_ALL is pinned because `lstart` is rendered in the current locale: two
  * calls must agree with each other even if the user changes the system language mid-session.
  */
-export function runPs(args: readonly string[]): string {
+function runPs(args: readonly string[]): string {
   return execFileSync("/bin/ps", args, {
     encoding: "utf8",
     timeout: PS_TIMEOUT_MS,
@@ -68,16 +69,35 @@ interface PsProcess extends ProcessIdentity {
 // contains spaces.
 const PS_ARGS_LINE = /^\s*(\d+)\s+(\d+)\s+(\S+)\s+(.{24})\s?(.*)$/;
 
-/** Every live (non-zombie) process with its argv. Throws when `ps` fails, so the caller decides. */
-export function listDarwinProcesses(run: PsRunner = runPs): PsProcess[] {
-  return run(["-ww", "-o", `${PS_COLUMNS},args=`, "-A"])
-    .split("\n")
-    .flatMap((line) => {
-      const match = PS_ARGS_LINE.exec(line);
-      if (match === null) return [];
-      const entry = { pid: Number(match[1]), group: Number(match[2]), state: match[3] ?? "", start: match[4] ?? "" };
-      return alive(entry) ? [{ ...entry, args: match[5] ?? "" }] : [];
-    });
+/** The asynchronous `ps` behind teardown scans: a slow table read must not block the event loop. */
+export function runHostScan(args: readonly string[]): Promise<string> {
+  return new Promise((resolve, reject) => {
+    execFile(
+      "/bin/ps",
+      args,
+      {
+        encoding: "utf8",
+        timeout: HOST_SCAN_TIMEOUT_MS,
+        killSignal: "SIGKILL",
+        maxBuffer: PS_MAX_BUFFER,
+        env: { ...process.env, LC_ALL: "C", LANG: "C" },
+      },
+      (error, stdout) => (error === null ? resolve(stdout) : reject(error)),
+    );
+  });
+}
+
+export type HostScanRunner = (args: readonly string[]) => string | Promise<string>;
+
+/** Every live (non-zombie) process with its argv. Rejects when `ps` fails, so the caller decides. */
+export async function listDarwinProcesses(run: HostScanRunner = runHostScan): Promise<PsProcess[]> {
+  const output = await run(["-ww", "-o", `${PS_COLUMNS},args=`, "-A"]);
+  return output.split("\n").flatMap((line) => {
+    const match = PS_ARGS_LINE.exec(line);
+    if (match === null) return [];
+    const entry = { pid: Number(match[1]), group: Number(match[2]), state: match[3] ?? "", start: match[4] ?? "" };
+    return alive(entry) ? [{ ...entry, args: match[5] ?? "" }] : [];
+  });
 }
 
 function toIdentity(entry: PsEntry): ProcessIdentity {

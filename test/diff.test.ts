@@ -54,7 +54,10 @@ function messages(...paths: string[]): OCMessageWithParts[] {
 }
 
 function git(dir: string, ...args: string[]) {
-  return execFileSync("git", args, { cwd: dir, encoding: "utf8" });
+  return execFileSync("git", ["-c", "commit.gpgsign=false", "-c", "core.hooksPath=/dev/null", ...args], {
+    cwd: dir,
+    encoding: "utf8",
+  });
 }
 
 test("HEAD diffs include only touched files, with dirty baseline and current second edit", async (t) => {

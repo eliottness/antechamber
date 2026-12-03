@@ -1,14 +1,16 @@
-import { execFileSync, spawn } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { once } from "node:events";
 import { closeSync, constants, openSync, readFileSync, readdirSync, readlinkSync, realpathSync } from "node:fs";
 import { basename } from "node:path";
+import { promisify } from "node:util";
 import { findPidfdPython } from "./pidfd.js";
-import { listDarwinProcesses, runPs, type PsRunner } from "./proc-table-darwin.js";
+import { type HostScanRunner, listDarwinProcesses, runHostScan } from "./proc-table-darwin.js";
 
 /** How long a darwin teardown waits after SIGTERM before escalating, and how often it re-reads the table. */
 const HOST_TERM_GRACE_MS = 5_000;
 const HOST_POLL_MS = 100;
+const exec = promisify(execFile);
 
 /** Capability and warning state are captured once, before any shutdown work. */
 export function createSessionHostStopper(
@@ -37,8 +39,8 @@ export const stopSessionHosts = createSessionHostStopper();
 
 /** Injected so the darwin path can be tested without running ps, lsof or a signal. */
 export interface DarwinHostDependencies {
-  readonly run: PsRunner;
-  readonly cwdOf: (pid: number) => string | undefined;
+  readonly run: HostScanRunner;
+  readonly cwdOf: (pid: number) => string | undefined | Promise<string | undefined>;
   readonly realpath: (path: string) => string;
   readonly signal: (pid: number, signal: NodeJS.Signals) => void;
   readonly delay: (ms: number) => Promise<void>;
@@ -47,14 +49,15 @@ export interface DarwinHostDependencies {
 }
 
 /** macOS has no `/proc/<pid>/cwd`; lsof prints `p<pid>`, `fcwd`, `n<path>`. */
-function cwdOfHost(pid: number): string | undefined {
+async function cwdOfHost(pid: number): Promise<string | undefined> {
   try {
-    const output = execFileSync("/usr/sbin/lsof", ["-a", "-p", String(pid), "-d", "cwd", "-Fn"], {
+    const { stdout } = await exec("/usr/sbin/lsof", ["-a", "-p", String(pid), "-d", "cwd", "-Fn"], {
       encoding: "utf8",
-      timeout: 2_000,
+      timeout: 10_000,
+      killSignal: "SIGKILL",
       maxBuffer: 1024 * 1024,
     });
-    for (const line of output.split("\n")) if (line.startsWith("n")) return line.slice(1);
+    for (const line of stdout.split("\n")) if (line.startsWith("n")) return line.slice(1);
     return undefined;
   } catch {
     // No permission, no process, or no lsof: the directory is unconfirmed and nothing is signalled.
@@ -107,7 +110,7 @@ export function createDarwinHostStopper(
   overrides: Partial<DarwinHostDependencies> = {},
 ): (created: ReadonlyMap<string, string>) => Promise<void> {
   const deps: DarwinHostDependencies = {
-    run: overrides.run ?? runPs,
+    run: overrides.run ?? runHostScan,
     cwdOf: overrides.cwdOf ?? cwdOfHost,
     realpath: overrides.realpath ?? realpathSync,
     signal: overrides.signal ?? signalHost,
@@ -118,14 +121,14 @@ export function createDarwinHostStopper(
   return async (created) => {
     if (created.size === 0) return;
     const sockets = new Map([...created].map(([id, directory]) => [socketName(id), directory]));
-    const processes = listDarwinProcesses(deps.run);
+    const processes = await listDarwinProcesses(deps.run);
     const groups = new Set<number>();
     for (const row of processes) {
       if (row.group !== row.pid || !isSupervisor(row.args)) continue;
       const socket = socketArgument(row.args);
       const directory = socket === undefined ? undefined : sockets.get(socket);
       if (directory === undefined) continue;
-      const cwd = deps.cwdOf(row.pid);
+      const cwd = await deps.cwdOf(row.pid);
       if (cwd === undefined) continue;
       let expected: string;
       try {
@@ -138,8 +141,8 @@ export function createDarwinHostStopper(
     const members = processes.filter((row) => groups.has(row.group));
     if (members.length === 0) return;
 
-    const survivors = (): number[] => {
-      const now = new Map(listDarwinProcesses(deps.run).map((row) => [row.pid, row]));
+    const survivors = async (): Promise<number[]> => {
+      const now = new Map((await listDarwinProcesses(deps.run)).map((row) => [row.pid, row]));
       return members
         .filter((member) => {
           const row = now.get(member.pid);
@@ -148,13 +151,13 @@ export function createDarwinHostStopper(
         .map((member) => member.pid);
     };
     for (const signal of ["SIGTERM", "SIGKILL"] as const) {
-      for (const pid of survivors()) deps.signal(pid, signal);
+      for (const pid of await survivors()) deps.signal(pid, signal);
       for (let waited = 0; waited < deps.graceMs; waited += deps.pollMs) {
         await deps.delay(deps.pollMs);
-        if (survivors().length === 0) return;
+        if ((await survivors()).length === 0) return;
       }
     }
-    throw new Error(`private OmO hosts survived shutdown: ${survivors().join(", ")}`);
+    throw new Error(`private OmO hosts survived shutdown: ${(await survivors()).join(", ")}`);
   };
 }
 

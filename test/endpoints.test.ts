@@ -734,15 +734,14 @@ test("F2 B5 abort cancels a queued shell before the preceding refresh completes"
   const shell = fetch(`${url}/api/session/${sessionId}/shell`, {
     method: "POST",
     body: JSON.stringify({ command: "echo NEVER_DISPATCH" }),
-    signal: AbortSignal.timeout(2_000),
+    signal: t.signal,
   });
   try {
     await running;
-    const started = performance.now();
     assert.equal((await fetch(`${url}/api/session/${sessionId}/interrupt`, { method: "POST" })).status, 200);
+    // The preceding refresh is still held here; the HTTP reply proves it did not gate cancellation.
     const response = await shell;
     assert.equal(response.status, 204);
-    assert.ok(performance.now() - started < 2_000);
     assert.equal(manager.get(sessionId)?.status.type, "idle");
     const parts = manager.messages(sessionId)?.flatMap((message) => message.parts) ?? [];
     assert.ok(
