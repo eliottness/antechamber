@@ -687,11 +687,12 @@ export class SessionManager {
     delivery: "steer" | "queue" = "steer",
     parts?: readonly OCPromptPart[],
     metadata?: Record<string, unknown>,
+    resume = false,
   ): Promise<void> {
     const s = this.get(sessionId);
     if (!s) throw new Error(`unknown session: ${sessionId}`);
     return this.operations.run(s, () =>
-      this.prompts.promptLive(s, text, model, noReply, messageID, delivery, parts, metadata),
+      this.prompts.promptLive(s, text, model, noReply, messageID, delivery, parts, metadata, resume),
     );
   }
 

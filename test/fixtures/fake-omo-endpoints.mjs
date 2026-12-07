@@ -298,6 +298,28 @@ input.on("line", (line) => {
         reply(command, true, { output: "", cancelled: true, truncated: false });
         return;
       }
+      // Real OmO records a user shell as a bashExecution entry (agent-session.js executeBash), which history binds to
+      // the shell's card; `fixture-run <text>` prints <text> and exits 0.
+      if (command.command.startsWith("fixture-run ")) {
+        const result = {
+          output: command.command.slice("fixture-run ".length),
+          exitCode: 0,
+          cancelled: false,
+          truncated: false,
+        };
+        const entry = {
+          type: "message",
+          id: randomUUID(),
+          parentId: leaf,
+          timestamp: timestamp++,
+          message: { role: "bashExecution", command: command.command, ...result },
+        };
+        leaf = entry.id;
+        entries.push(entry);
+        if (!noSession) appendFileSync(sessionFile, `${JSON.stringify(entry)}\n`);
+        reply(command, true, result);
+        return;
+      }
       // Real OmO streams user bash output as bash_execution_update frames, keyed by the request's executionId,
       // before the reply (agent-session.js executeBash; RPC probe 2026-10-28).
       if (command.command === "fixture-login") {
@@ -357,8 +379,10 @@ input.on("line", (line) => {
       reply(command, true, { provider: command.provider, id: command.modelId });
       return;
     case "send_custom_message": {
-      // Idle OmO with triggerTurn:false appends the message to the conversation without a turn.
-      if (command.triggerTurn !== false) {
+      // Idle OmO with triggerTurn:false appends the message to the conversation without a turn. With triggerTurn:true
+      // it appends it, runs the agent on it and answers when that turn ends (senpi 2026.11.23 core/agent-session.js
+      // `sendCustomMessage`: "Not streaming + triggerTurn: appends to state/session, starts new turn").
+      if (command.triggerTurn !== false && command.triggerTurn !== true) {
         reply(command, false, undefined, "fixture only admits context without a turn");
         return;
       }
@@ -388,6 +412,18 @@ input.on("line", (line) => {
       leaf = entry.id;
       entries.push(entry);
       appendFileSync(sessionFile, `${JSON.stringify(entry)}\n`);
+      if (command.triggerTurn === true) {
+        const assistant = recordMessage("assistant", `continued: ${command.content?.[0]?.text ?? ""}`);
+        send({ type: "agent_start" });
+        send({ type: "message_start", message: assistant });
+        send({
+          type: "message_update",
+          assistantMessageEvent: { type: "text_end", contentIndex: 0, content: assistant.content[0].text },
+        });
+        send({ type: "message_end", message: assistant });
+        send({ type: "agent_end" });
+        send({ type: "agent_idle" });
+      }
       reply(command, true, {});
       return;
     }

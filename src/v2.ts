@@ -37,6 +37,8 @@ import type {
   OCSession,
   OCSessionStatus,
   OCEvent,
+  OCShellStatus,
+  OCToolPart,
 } from "./types.js";
 
 function genId(prefix: string): string {
@@ -215,8 +217,12 @@ export function toV2Session(
 export interface V2Message {
   id: string;
   time: { created: number; completed?: number; streamed?: number };
-  type: "user" | "assistant" | "synthetic" | "idle" | "compaction";
-  status?: "running" | "completed" | "failed";
+  type: "user" | "assistant" | "synthetic" | "idle" | "compaction" | "shell";
+  status?: "running" | "completed" | "failed" | OCShellStatus;
+  shellID?: string;
+  command?: string;
+  exit?: number;
+  output?: { output: string; cursor: number; size: number; truncated: boolean };
   reason?: string;
   summary?: string;
   outcome?: "succeeded" | "failed" | "interrupted";
@@ -232,6 +238,79 @@ export interface V2Message {
   cost?: number;
   tokens?: V2Tokens;
   error?: OCAssistantMessage["error"];
+}
+
+/** OpenCode 2.4 `Shell.ID` (schema shell.ts): a Run's shell is named after the shell message OpenChamber minted. */
+export function replyShellID(messageID: string): string {
+  return `sh_${messageID.replace(/^msg_/, "")}`;
+}
+
+/**
+ * OpenCode 2.4's records for a Run from a reply's command block (core/session/session.ts `shell`): the `shell`
+ * message under the id OpenChamber minted for it, and, once the command ended, the user notification
+ * (core/shell/result.ts `userNotification`). OpenChamber 2.9 finds the Run from them, shows its output in the block
+ * and continues the agent after the notification (lib/opencode/reply-command.ts, sync/reply-commands.ts).
+ */
+export function replyShellRecords(message: OCMessageWithParts, messageID: string): V2Message[] {
+  const part = message.parts.find((item): item is OCToolPart => item.type === "tool");
+  if (part === undefined) return [];
+  const shellID = replyShellID(messageID);
+  const command = typeof part.state.input.command === "string" ? part.state.input.command : "";
+  const created = message.info.time.created;
+  const end = replyShellEnd(message);
+  if (end === undefined)
+    return [{ id: messageID, time: { created }, type: "shell", shellID, command, status: "running" }];
+  const { status, exit, output, truncated, outcome, at } = end;
+  const size = Buffer.byteLength(output);
+  let notice: string | undefined;
+  if (outcome === "cancelled") notice = "Cancelled";
+  else if (part.state.status === "error") notice = part.state.error;
+  else if (exit !== 0) notice = `Exit code: ${exit ?? "unknown"}`;
+  const body = [output, notice].filter((item) => item !== undefined && item !== "").join("\n\n");
+  const exited = exit !== undefined ? { exit } : {};
+  return [
+    {
+      id: messageID,
+      time: { created, completed: at },
+      type: "shell",
+      shellID,
+      command,
+      status,
+      ...exited,
+      output: { output, cursor: size, size, truncated },
+    },
+    {
+      id: `${messageID}_done`,
+      time: { created: at },
+      type: "synthetic",
+      text: `The following shell command was executed by the user:\n<background-result kind="shell" id="${shellID}" state="${outcome}" command="${command}">\n${body}\n</background-result>`,
+      metadata: { source: "shell", shellID, state: outcome, truncated, ...exited },
+    },
+  ];
+}
+
+/** How a Run's command ended, read from its bash card; undefined while it runs. */
+export function replyShellEnd(message: OCMessageWithParts):
+  | {
+      status: "exited" | "killed";
+      exit?: number;
+      output: string;
+      truncated: boolean;
+      outcome: "completed" | "cancelled" | "error";
+      at: number;
+    }
+  | undefined {
+  const state = message.parts.find((item): item is OCToolPart => item.type === "tool")?.state;
+  if (state === undefined || state.status === "pending" || state.status === "running") return undefined;
+  const truncated = state.metadata?.truncated === true;
+  if (state.status === "completed") {
+    const exit = typeof state.metadata?.exitCode === "number" ? { exit: state.metadata.exitCode } : {};
+    return { status: "exited", ...exit, output: state.output, truncated, outcome: "completed", at: state.time.end };
+  }
+  const stopped = state.metadata?.cancelled === true || state.metadata?.interrupted === true;
+  if (!stopped) return { status: "exited", output: "", truncated, outcome: "error", at: state.time.end };
+  const output = typeof state.metadata?.output === "string" ? state.metadata.output : "";
+  return { status: "killed", output, truncated, outcome: "cancelled", at: state.time.end };
 }
 
 /** v2 user message (list + prompt response): the UI reads `.text`. */
@@ -599,6 +678,31 @@ export class V2EventTranslator {
       case "command.updated":
       case "vcs.branch.updated":
         return [this.frame(directory, ev.type, ev.properties)];
+      case "session.shell.started": {
+        const { messageID, shell } = ev.properties;
+        const data = { sessionID: shell.metadata.sessionID, shell };
+        return [this.frame(directory, ev.type, data, shell.time.started, messageID.replace(/^msg_/, "evt_"))];
+      }
+      case "session.shell.ended": {
+        const { messageID, shell, message } = ev.properties;
+        const sessionID = shell.metadata.sessionID;
+        const at = shell.time.completed ?? Date.now();
+        const [record, completion] = replyShellRecords(message, messageID);
+        return [
+          this.frame(directory, ev.type, { sessionID, shell, output: record?.output }, at),
+          ...(completion === undefined
+            ? []
+            : [
+                this.frame(
+                  directory,
+                  "session.synthetic",
+                  { sessionID, text: completion.text, metadata: completion.metadata },
+                  at,
+                  completion.id.replace(/^msg_/, "evt_"),
+                ),
+              ]),
+        ];
+      }
       case "message.removed":
         return [
           this.frame(directory, "session.inbox.cancelled", {

@@ -15,6 +15,10 @@ and this project uses [Semantic Versioning](https://semver.org/).
   history it had loaded at the end of the conversation, Agent Task cards included. The refresh now announces only
   what is new. A reply's start time also travels in `session.step.started` as `started`, the field OpenChamber 2.9
   dates it from, so a reply it already shows keeps its place.
+- Run on a command block in a reply now works in OpenChamber 2.9. The block shows the command's output while it
+  runs and after it ends, its Stop button stops the command, and the agent continues from the output once it ends.
+  Before, the block never saw its run: it kept offering Run, and the agent never continued. The command no longer
+  also shows as a separate "The following tool was executed by the user" turn.
 
 ## [2.1.0] - 2026-12-03
 

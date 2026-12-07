@@ -82,6 +82,10 @@ export interface ManagedSession extends ThinkingState {
   heldCompactionEnd?: Record<string, unknown>;
   /** Cancels the adapter-owned user bash waiter and its OmO execution. */
   cancelShell?: (interrupted?: boolean) => void;
+  /** Shell message ids that OpenChamber's notes reserved for a Run from a reply, until that shell starts. */
+  replyShells?: Set<string>;
+  /** The reply's command while it runs, listed on `/api/shell` for the block's live output and Stop. */
+  replyShell?: { id: string; command: string; startedAtMs: number; output: () => string };
 
   /** Hooks wired by the approvals and child-task bridges. */
   hasPendingInteraction: () => boolean;

@@ -9,6 +9,12 @@ export function optionalString(body: Body, key: string, name = "InvalidRequestEr
   throw new HttpError(400, name, `${key} must be a string`);
 }
 
+export function optionalBoolean(body: Body, key: string, name = "InvalidRequestError"): boolean | undefined {
+  const value = body[key];
+  if (value === undefined || typeof value === "boolean") return value;
+  throw new HttpError(400, name, `${key} must be a boolean`);
+}
+
 export function optionalRecord(body: Body, key: string): Body | undefined {
   const value = body[key];
   if (value === undefined || isRecord(value)) return value;

@@ -458,7 +458,10 @@ export class PiRpcClient extends EventEmitter {
     const id = randomUUID();
     const expectedCommand = String(cmd.type);
     const deadlineMs = timeoutMs ?? RPC_COMMAND_TIMEOUT_MS;
-    const waitsForWork = expectedCommand === "prompt" && timeoutMs === undefined;
+    // OmO answers a send that starts a turn only when that turn ends (senpi 2026.11.23 core/agent-session.js
+    // `sendCustomMessage` awaits `_promptAgent`), so like a prompt it has a deadline only while the agent is idle.
+    const startsTurn = expectedCommand === "send_custom_message" && cmd.triggerTurn === true;
+    const waitsForWork = (expectedCommand === "prompt" || startsTurn) && timeoutMs === undefined;
     // A user `bash` answers when its command exits: OmO awaits `executeBash` with no time limit (senpi
     // 2026.10.25-2, dist/modes/rpc/connection-handler.js `case "bash"`), and an interactive command such as a
     // login waits on the user. Without a caller deadline it gets one only once `abortBash` asks OmO to stop it.
@@ -490,7 +493,7 @@ export class PiRpcClient extends EventEmitter {
           timer = setTimeout(() => expire(deadlineMs), deadlineMs);
       };
       if (!waitsForShell) armDeadline();
-      if (waitsForWork)
+      if (waitsForWork && !startsTurn)
         admissionTimer = setTimeout(() => expire(PROMPT_ADMISSION_TIMEOUT_MS), PROMPT_ADMISSION_TIMEOUT_MS);
       this.pending.set(id, {
         command: expectedCommand,

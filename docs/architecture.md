@@ -269,6 +269,34 @@ command with `session.shell.started` / `session.shell.ended`, and OpenChamber
 because it carries live `metadata.output`; the shell row only gets output from
 `session.shell.ended`.
 
+A Run from a reply's command block in OpenChamber 2.9 is the exception.
+OpenChamber first admits a note (`metadata.openchamberReplyCommand`) naming the
+shell message id it minted, then sends `POST /shell` with that `id`
+(`sync/reply-commands.ts` `runReplyCommand`). The block finds its run only
+through OpenCode 2.4's records: a `shell` message under that id and, once the
+command ended, the user notification with `metadata: {source: "shell",
+shellID, state}` (`lib/opencode/reply-command.ts` `findReplyCommandRun`;
+OpenCode 2.4.4 `core/session/session.ts` `shell`, `core/shell/result.ts`
+`userNotification`). It reads the running output and stops the command
+through `/api/shell` (`components/chat/markdown/useReplyCommand.ts`), and
+after the notification it continues the agent with a synthetic message that
+carries `resume: true`. Without those records the block offered Run again and
+the agent never continued (ses_dafff41e5ffe32CcXpLc0elBcf, 2026-12-07).
+
+So a shell whose id a note reserved keeps its bash card internally, named
+`<id>u` / `<id>z` so a restart rebinds it under the client's id, but v2
+lists and announces it as those records instead of the user turn and the card.
+`/api/shell` lists it while it runs, and `DELETE` stops it with
+`abort_bash`. A resume synthetic is admitted with `send_custom_message`
+`triggerTurn: true`. OmO answers such a send only when its turn ends (senpi
+2026.11.23 `core/agent-session.js` `sendCustomMessage` awaits
+`_promptAgent`) and reads RPC lines concurrently (`modes/rpc/rpc-mode.js`), so
+the adapter admits it at the turn's `agent_start`, as the engine's own
+`continueFromLeaf` does, and gives the command a deadline only while the agent
+is idle. `continue_from_leaf` itself does not fit: it refuses any leaf but an
+assistant reply, and after a Run the leaf is the command's `bashExecution`
+entry. Typed `!` commands keep the bash card.
+
 ### Event translation
 
 | OpenCode (SSE `event`) | pi (stdout JSONL) |

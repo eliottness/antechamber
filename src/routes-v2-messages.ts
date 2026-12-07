@@ -4,24 +4,37 @@ import { sessionRoute } from "./route-context.js";
 import { numberParam } from "./route-services.js";
 import type { ManagedSession } from "./sessions.js";
 import type { OCMessageWithParts } from "./types.js";
-import { subagentReportMessage, toV2Message, type V2Message } from "./v2.js";
+import { replyCommandShell } from "./session-commands.js";
+import { replyShellRecords, subagentReportMessage, toV2Message, type V2Message } from "./v2.js";
 
 function messageTimeline(
   history: readonly OCMessageWithParts[],
   managed: ManagedSession,
   compaction: (id: string) => V2Message | undefined,
 ): V2Message[] {
+  // A Run from a reply lists as OpenCode 2.4's shell records under the id its note reserved (`replyShellRecords`).
+  const runs = new Set(
+    history.flatMap((message) => {
+      const shell = message.info.role === "user" ? replyCommandShell(message.info.metadata) : undefined;
+      return shell === undefined ? [] : [shell];
+    }),
+  );
   const messagesWithTurns = history.flatMap<V2Message>((message) => {
     if (message.parts.some((part) => part.type === "compaction")) {
       const item = compaction(message.info.id);
       return item === undefined ? [] : [item];
     }
     if (message.info.role === "assistant" && message.info.summary === true) return [];
-    const item = toV2Message(message);
+    const run = message.info.id.slice(0, -1);
+    const items = !runs.has(run)
+      ? [toV2Message(message)]
+      : message.info.role === "assistant"
+        ? replyShellRecords(message, run)
+        : [];
     const boundary = managed.tree.idleBoundaries?.[message.info.id];
-    if (boundary === undefined) return [item];
+    if (boundary === undefined) return items;
     return [
-      item,
+      ...items,
       {
         id: `msg_idle_${message.info.id.replace(/^msg_/, "")}`,
         type: "idle" as const,
@@ -87,13 +100,20 @@ function inbox(managed: ManagedSession, messages: readonly OCMessageWithParts[])
 }
 
 export const messageRoutes = [
-  sessionRoute("GET", "/message/:messageId", ({ services, sessionId, res }, { messageId }) => {
-    const found = (services.sessions.messages(sessionId) ?? []).find((m) => m.info.id === messageId);
-    if (!found) {
+  sessionRoute("GET", "/message/:messageId", ({ services, managed, sessionId, res }, { messageId }) => {
+    const history = services.sessions.messages(sessionId) ?? [];
+    const found = history.find((m) => m.info.id === messageId);
+    const item =
+      found !== undefined
+        ? toV2Message(found)
+        : messageTimeline(history, managed, (id) => services.sessions.compaction(sessionId, id)).find(
+            (message) => message.id === messageId,
+          );
+    if (item === undefined) {
       json(res, 404, errorBody("MessageNotFoundError", `message not found: ${messageId}`));
       return;
     }
-    json(res, 200, { data: toV2Message(found) });
+    json(res, 200, { data: item });
   }),
   sessionRoute("GET", "/message", ({ services, managed, sessionId, res, url }) => {
     const history = services.sessions.messages(sessionId) ?? [];

@@ -3,10 +3,10 @@ import { errorMessage } from "./guards.js";
 import { HttpError, errorBody, json, RequestBodyError } from "./http.js";
 import { SHELL_CANCELLATION_KEY } from "./omo-shells.js";
 import { nativePromptInput, parsePromptParts, v2PromptAttachments, v2PromptParts } from "./prompt-parts.js";
-import { optionalRecord, optionalString, readDelivery } from "./request-body.js";
+import { optionalBoolean, optionalRecord, optionalString, readDelivery } from "./request-body.js";
 import { sessionRoute, type SessionContext } from "./route-context.js";
 import { modelRefFromBody, promptAsync, runSessionShell, runSessionSlash } from "./route-services.js";
-import { announceSessionError, compactSession, unsupportedShare } from "./session-commands.js";
+import { announceSessionError, compactSession, replyCommandShell, unsupportedShare } from "./session-commands.js";
 
 /** OpenChamber's subagent stop note (subagent-run.ts `subagentCancellationNote`). */
 const SUBAGENT_CANCELLATION_KEY = "openchamberSubagentCancellation";
@@ -81,6 +81,10 @@ async function synthetic({ services, req, res, sessionId, managed }: SessionCont
   }
   const delivery = readDelivery(body, "BadRequestError") ?? "steer";
   const metadata = optionalRecord(body, "metadata");
+  // OpenChamber 2.9 continues the agent after a Run from a reply with `resume: true` (sync/reply-commands.ts
+  // `continueFromReplyCommand`). OpenCode wakes the session unless `resume` is false; only an explicit true starts a
+  // turn here, since older clients sent notes and quotes without the field.
+  const resume = optionalBoolean(body, "resume", "BadRequestError") === true;
   const unstoppable = cancelledShells(metadata).filter((id) => !services.sessions.shells.stoppable(id));
   if (unstoppable.length > 0) {
     // OpenChamber sends this note before it removes the shells and stops nothing when the note fails:
@@ -88,7 +92,10 @@ async function synthetic({ services, req, res, sessionId, managed }: SessionCont
     json(
       res,
       400,
-      errorBody("UnsupportedError", `OmO cannot stop ${unstoppable.join(", ")}: only eval cells can be stopped`),
+      errorBody(
+        "UnsupportedError",
+        `OmO cannot stop ${unstoppable.join(", ")}: only eval cells and a command run from a reply can be stopped`,
+      ),
     );
     return;
   }
@@ -103,8 +110,12 @@ async function synthetic({ services, req, res, sessionId, managed }: SessionCont
   if (body.description !== undefined && typeof body.description !== "string")
     throw new RequestBodyError(400, "description must be a string");
   if (body.description !== undefined) (managed.tree.promptDescriptions ??= {})[messageID] = body.description;
-  (managed.pendingContext ??= new Set()).add(messageID);
-  promptAsync(services, managed, text, undefined, true, messageID, delivery, undefined, metadata);
+  // A Run's note comes before its shell request, which names the shell message id the note reserves.
+  const shell = replyCommandShell(metadata);
+  if (shell !== undefined) (managed.replyShells ??= new Set()).add(shell);
+  // A continuation is its own turn's input, not context waiting for the next prompt.
+  if (!resume) (managed.pendingContext ??= new Set()).add(messageID);
+  promptAsync(services, managed, text, undefined, true, messageID, delivery, undefined, metadata, resume);
   // OpenChamber 2.3.2 treats anything but 200 + the admitted record as a failed send (captured OpenCode shape).
   json(res, 200, {
     data: {

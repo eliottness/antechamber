@@ -40,6 +40,7 @@ export class SessionPrompts {
     delivery: "steer" | "queue" = "steer",
     parts?: readonly OCPromptPart[],
     metadata?: Record<string, unknown>,
+    resume = false,
   ): Promise<void> {
     const pi = await this.preparePrompt(s, model);
     // The route accepts an empty prompt while quotes are pending, but a quote's admission can still fail after that:
@@ -56,14 +57,14 @@ export class SessionPrompts {
     const native = nativePromptInput(text, parts ?? []);
     // OpenChamber treats instruction writes as best effort, so a rejected delivery must not fail the prompt;
     // the entries stay undelivered and are offered again before the next prompt.
-    if (!noReply)
+    if (!noReply || resume)
       await this.deliverInstructions(s, pi).catch((error: unknown) =>
         console.error(`[instructions] delivery to ${s.info.id} failed:`, error),
       );
     const userMsg = this.publishPrompt(s, text, model, messageID, parts, metadata, noReply);
 
     if (noReply) {
-      await this.admitContext(s, pi, userMsg, native.message);
+      await this.admitContext(s, pi, userMsg, native.message, resume);
       return;
     }
 
@@ -177,17 +178,38 @@ export class SessionPrompts {
   /**
    * No-reply context (v2 synthetic, v1 noReply) joins the native conversation without a turn:
    * OmO appends it now when idle, or after the running turn, so the next prompt carries it.
+   * A v2 synthetic with `resume: true` (OpenChamber 2.9's continuation after a Run from a reply) also starts a turn:
+   * idle OmO appends it and runs the agent on it (core/agent-session.js `sendCustomMessage` `triggerTurn`). OmO
+   * answers that send only when the turn ends, so the turn's start admits it, as the engine's own
+   * `continueFromLeaf` does, and the queue is free for a steer or a Stop meanwhile.
    */
-  private async admitContext(s: ManagedSession, pi: PiRpcClient, userMsg: OCUserMessage, text: string): Promise<void> {
-    const res = await pi.command({
+  private async admitContext(
+    s: ManagedSession,
+    pi: PiRpcClient,
+    userMsg: OCUserMessage,
+    text: string,
+    resume: boolean,
+  ): Promise<void> {
+    let started = (): void => {};
+    const turn = new Promise<void>((resolve) => (started = resolve));
+    const onStart = (event: Record<string, unknown>): void => {
+      if (event.type === "agent_start") started();
+    };
+    if (resume) pi.onEvent(onStart);
+    const reply = pi.command({
       type: "send_custom_message",
       customType: CONTEXT_MESSAGE_TYPE,
       content: [{ type: "text", text }],
       display: true,
       details: { messageID: userMsg.id },
-      triggerTurn: false,
+      triggerTurn: resume,
     });
-    if (!res.success) {
+    // After the start, the turn reports its own failures as events.
+    if (resume) reply.catch(() => undefined);
+    const res = await (resume ? Promise.race([reply, turn.then(() => undefined)]) : reply).finally(() =>
+      pi.off("event", onStart),
+    );
+    if (res !== undefined && !res.success) {
       this.withdrawUserMessage(s, userMsg.id);
       throw new Error(res.error ?? "context admission rejected");
     }

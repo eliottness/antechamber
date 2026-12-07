@@ -17,6 +17,7 @@ const unsupportedShare = { name: "UnsupportedError", data: { message: "Sharing i
 
 type TestEvent = {
   type: string;
+  id?: string;
   created?: number;
   properties?: Record<string, unknown>;
   data?: Record<string, unknown>;
@@ -51,6 +52,7 @@ function startEvents(url: string, path = "/api/event") {
           if (!isRecord(parsed) || typeof parsed.type !== "string") continue;
           const event: TestEvent = {
             type: parsed.type,
+            ...(typeof parsed.id === "string" ? { id: parsed.id } : {}),
             ...(typeof parsed.created === "number" ? { created: parsed.created } : {}),
             ...(isRecord(parsed.properties) ? { properties: parsed.properties } : {}),
             ...(isRecord(parsed.data) ? { data: parsed.data } : {}),
@@ -435,6 +437,188 @@ test("a v2 user shell is one bash card, without session.shell frames", { timeout
     stream.history.filter((event) => event.type.startsWith("session.shell.")).map((event) => event.type),
     [],
   );
+});
+
+/** OpenChamber 2.9's note before a Run from a reply's command block (lib/opencode/reply-command.ts `replyCommandNote`). */
+function replyCommandNote(command: string, shellMessageID: string) {
+  return {
+    text: `The user is running this command from your reply:\n${command}`,
+    metadata: {
+      openchamberReplyCommand: {
+        replyMessageID: "msg_reply",
+        command,
+        shellMessageID,
+        continuationID: `${shellMessageID}_more`,
+      },
+    },
+    resume: false,
+  };
+}
+
+async function postJson(url: string, body: unknown): Promise<Response> {
+  return fetch(url, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
+}
+
+async function listMessages(url: string, sessionID: string): Promise<Array<Record<string, unknown>>> {
+  const history: unknown = await (await fetch(`${url}/api/session/${sessionID}/message?order=asc`)).json();
+  assert.ok(isRecord(history) && Array.isArray(history.data));
+  return history.data.filter(isRecord);
+}
+
+// OpenChamber 2.9 links a Run's block to OpenCode 2.4's shell records (a `shell` message under the id it minted, then
+// the user notification) and only then continues the agent (sync/reply-commands.ts). A bash card under adapter ids
+// left the block without a run, so it offered Run again and the agent never continued (ses_dafff41e5ffe32CcXpLc0elBcf).
+test("a Run from a reply is OpenCode 2.4's shell records and continues the agent", { timeout: 30_000 }, async (t) => {
+  const { url } = await startServer(t);
+  const sessionID = await createSession(url);
+  const stream = startEvents(url, "/api/event");
+  t.after(stream.close);
+  await stream.ready;
+  const messageID = "msg_250479eec0010D8K5Hs73crqFU";
+  const shellID = "sh_250479eec0010D8K5Hs73crqFU";
+  assert.equal(
+    (await postJson(`${url}/api/session/${sessionID}/synthetic`, replyCommandNote("fixture-run done", messageID)))
+      .status,
+    200,
+  );
+  const started = stream.waitFor("session.shell.started", (event) => event.id === "evt_250479eec0010D8K5Hs73crqFU");
+  const ended = stream.waitFor(
+    "session.shell.ended",
+    (event) => isRecord(event.data?.shell) && event.data.shell.id === shellID,
+  );
+  const completion = stream.waitFor("session.synthetic", (event) => event.id === "evt_250479eec0010D8K5Hs73crqFU_done");
+  const response = await postJson(`${url}/api/session/${sessionID}/shell`, {
+    id: messageID,
+    command: "fixture-run done",
+  });
+  assert.equal(response.status, 204);
+  const [start, end, note] = await Promise.all([started, ended, completion]);
+  assert.deepEqual(
+    {
+      id: start.data?.shell && isRecord(start.data.shell) ? start.data.shell.id : undefined,
+      status: isRecord(start.data?.shell) ? start.data.shell.status : undefined,
+    },
+    { id: shellID, status: "running" },
+  );
+  assert.ok(isRecord(end.data?.shell) && isRecord(end.data.output));
+  assert.deepEqual([end.data.shell.status, end.data.shell.exit, end.data.output.output], ["exited", 0, "done"]);
+  assert.deepEqual(note.data?.metadata, { source: "shell", shellID, state: "completed", truncated: false, exit: 0 });
+  assert.equal(
+    note.data?.text,
+    `The following shell command was executed by the user:\n<background-result kind="shell" id="${shellID}" state="completed" command="fixture-run done">\ndone\n</background-result>`,
+  );
+  // No user bubble and no bash card: the block shows the run.
+  assert.deepEqual(
+    stream.history.filter(
+      (event) => event.data?.inboxID === `${messageID}u` || event.data?.assistantMessageID === `${messageID}z`,
+    ),
+    [],
+  );
+  const listed = await listMessages(url, sessionID);
+  const shell = listed.find((message) => message.id === messageID);
+  assert.ok(shell !== undefined && isRecord(shell.output));
+  assert.deepEqual(
+    [shell.type, shell.shellID, shell.status, shell.exit, shell.output.output],
+    ["shell", shellID, "exited", 0, "done"],
+  );
+  const done = listed.find((message) => message.id === `${messageID}_done`);
+  assert.deepEqual([done?.type, done?.text], ["synthetic", note.data?.text]);
+  assert.deepEqual(
+    listed.filter((message) => message.id === `${messageID}u` || message.id === `${messageID}z`),
+    [],
+  );
+
+  // OpenChamber continues once the notification is in (sync/reply-commands.ts `continueFromReplyCommand`).
+  const continued = stream.waitFor("session.text.ended", (event) => String(event.data?.text).startsWith("continued:"));
+  const continuation = await postJson(`${url}/api/session/${sessionID}/synthetic`, {
+    id: `${messageID}_more`,
+    text: "The command the user ran from your reply has ended; its output is above. Continue from it.",
+    metadata: { openchamberReplyCommandContinuation: { shellMessageID: messageID } },
+    resume: true,
+  });
+  assert.equal(continuation.status, 200);
+  await continued;
+  const after = await listMessages(url, sessionID);
+  const index = after.findIndex((message) => message.id === `${messageID}_more`);
+  assert.ok(index >= 0, "the continuation is listed");
+  assert.equal(after[index]?.type, "synthetic");
+  assert.match(JSON.stringify(after.slice(index + 1)), /continued: The command the user ran/);
+});
+
+test("Stop on a Run's block stops its command through /api/shell", { timeout: 30_000 }, async (t) => {
+  const { url, server } = await startServer(t);
+  const sessionID = await createSession(url);
+  const stream = startEvents(url, "/api/event");
+  t.after(stream.close);
+  await stream.ready;
+  const messageID = "msg_250479eec0020D8K5Hs73crqFU";
+  const shellID = "sh_250479eec0020D8K5Hs73crqFU";
+  const pi = server["sessions"].get(sessionID)?.pi;
+  assert.ok(pi);
+  // The fixture streams the login output, then reports the command pending (fake-omo-endpoints.mjs `fixture-login`).
+  const pending = new Promise<void>((resolveEvent) =>
+    pi.onEvent((event) => {
+      if (event.type === "fixture_bash_pending") resolveEvent();
+    }),
+  );
+  assert.equal(
+    (await postJson(`${url}/api/session/${sessionID}/synthetic`, replyCommandNote("fixture-login", messageID))).status,
+    200,
+  );
+  const shell = postJson(`${url}/api/session/${sessionID}/shell`, { id: messageID, command: "fixture-login" });
+  await pending;
+  const listed: unknown = await (await fetch(`${url}/api/shell`)).json();
+  assert.match(JSON.stringify(listed), new RegExp(`"id":"${shellID}","status":"running"`));
+  const output: unknown = await (await fetch(`${url}/api/shell/${shellID}/output`)).json();
+  assert.match(JSON.stringify(output), /Waiting for login/);
+  // OpenChamber's Stop sends its note, then deletes the shell (lib/opencode/client.ts `stopBackgroundShells`).
+  const stopNote = await postJson(`${url}/api/session/${sessionID}/synthetic`, {
+    text: "The user stopped the background command.",
+    metadata: { openchamberShellCancellation: { shellIDs: [shellID] } },
+    resume: false,
+  });
+  assert.equal(stopNote.status, 200);
+  const ended = stream.waitFor(
+    "session.shell.ended",
+    (event) => isRecord(event.data?.shell) && event.data.shell.id === shellID,
+  );
+  const completion = stream.waitFor("session.synthetic", (event) => event.id === "evt_250479eec0020D8K5Hs73crqFU_done");
+  assert.equal((await fetch(`${url}/api/shell/${shellID}`, { method: "DELETE" })).status, 204);
+  assert.equal((await shell).status, 204);
+  const [end, note] = await Promise.all([ended, completion]);
+  assert.ok(isRecord(end.data?.shell) && isRecord(end.data.output));
+  assert.equal(end.data.shell.status, "killed");
+  assert.match(String(end.data.output.output), /Waiting for login/);
+  assert.equal(isRecord(note.data?.metadata) ? note.data.metadata.state : undefined, "cancelled");
+});
+
+test("a Run keeps its shell records after an adapter restart", { timeout: 30_000 }, async (t) => {
+  const { url, server, directory } = await startServer(t);
+  const sessionID = await createSession(url);
+  const messageID = "msg_250479eec0030D8K5Hs73crqFU";
+  assert.equal(
+    (await postJson(`${url}/api/session/${sessionID}/synthetic`, replyCommandNote("fixture-run kept", messageID)))
+      .status,
+    200,
+  );
+  assert.equal(
+    (await postJson(`${url}/api/session/${sessionID}/shell`, { id: messageID, command: "fixture-run kept" })).status,
+    204,
+  );
+  const records = (messages: Array<Record<string, unknown>>) =>
+    messages
+      .filter((message) => String(message.id).startsWith(messageID))
+      .map((message) => [message.id, message.type, message.status]);
+  const live = records(await listMessages(url, sessionID));
+  assert.deepEqual(live, [
+    [messageID, "shell", "exited"],
+    [`${messageID}_done`, "synthetic", undefined],
+  ]);
+  await server.stop();
+  const restarted = new AdapterServer({ host: "127.0.0.1", port: 0, defaultDirectory: directory });
+  t.after(() => restarted.stop());
+  await restarted.start();
+  assert.deepEqual(records(await listMessages(restarted.url, sessionID)), live);
 });
 
 test("shell synthetic users arrive over v2 SSE without an optimistic prompt", { timeout: 30_000 }, async (t) => {
