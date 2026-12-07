@@ -75,15 +75,15 @@ async function compact({ services, req, res, sessionId, managed }: SessionContex
 }
 
 /**
- * The admission a repeated synthetic id answers with, as OpenCode does (core/session/inbox.ts `reconcile`): the
- * record while it is being admitted, or the admitted synthetic on the conversation. An id another kind of message
- * holds is a conflict.
+ * The admission a repeated synthetic id answers with, as OpenCode does (core/session/inbox.ts `reconcile`): the one
+ * being admitted, with the outcome a Run note's answer waits for, or the admitted synthetic on the conversation. An id
+ * another kind of message holds is a conflict.
  */
 function existingSynthetic(
   services: SessionContext["services"],
   managed: SessionContext["managed"],
   id: string,
-): SyntheticAdmission | "conflict" | undefined {
+): { record: SyntheticAdmission; outcome?: Promise<unknown> } | "conflict" | undefined {
   const admitting = managed.admittingSynthetics?.get(id);
   if (admitting !== undefined) return admitting;
   const held = services.sessions.messages(managed.info.id)?.find((message) => message.info.id === id);
@@ -91,13 +91,21 @@ function existingSynthetic(
   if (held.info.role !== "user" || held.info.synthetic !== true) return "conflict";
   const text = held.parts.map((part) => (part.type === "text" ? part.text : "")).join("");
   return {
-    id,
-    sessionID: managed.info.id,
-    time: { created: held.info.time.created },
-    type: "synthetic",
-    payload: { text },
-    ...(held.info.description !== undefined ? { description: held.info.description } : {}),
+    record: {
+      id,
+      sessionID: managed.info.id,
+      time: { created: held.info.time.created },
+      type: "synthetic",
+      payload: { text },
+      ...(held.info.description !== undefined ? { description: held.info.description } : {}),
+    },
   };
+}
+
+/** A Run's note is answered once OmO admitted it, so a retry gets the same answer as the first request. */
+function answerAdmission(res: SessionContext["res"], record: SyntheticAdmission, failure: unknown): void {
+  if (failure === undefined) json(res, 200, { data: record });
+  else json(res, 500, errorBody("UnknownError", `OmO did not admit the note: ${errorMessage(failure)}`));
 }
 
 async function synthetic({ services, req, res, sessionId, managed }: SessionContext) {
@@ -142,7 +150,7 @@ async function synthetic({ services, req, res, sessionId, managed }: SessionCont
     return;
   }
   if (existing !== undefined) {
-    json(res, 200, { data: existing });
+    answerAdmission(res, existing.record, await existing.outcome);
     return;
   }
   const messageID = requested ?? `msg_${randomUUID().replaceAll("-", "")}`;
@@ -155,7 +163,8 @@ async function synthetic({ services, req, res, sessionId, managed }: SessionCont
     ...(body.description !== undefined ? { description: body.description } : {}),
   };
   const admitting = (managed.admittingSynthetics ??= new Map());
-  admitting.set(messageID, admission);
+  const pending: { record: SyntheticAdmission; outcome?: Promise<unknown> } = { record: admission };
+  admitting.set(messageID, pending);
   if (body.description !== undefined) (managed.tree.promptDescriptions ??= {})[messageID] = body.description;
   // A continuation is its own turn's input, not context waiting for the next prompt.
   if (!resume) (managed.pendingContext ??= new Set()).add(messageID);
@@ -175,11 +184,9 @@ async function synthetic({ services, req, res, sessionId, managed }: SessionCont
   // A Run's note is answered once OmO admitted it: OpenChamber runs the command only after a successful note, and the
   // command is a Run only if its note is on the conversation (session-commands.ts `runShellCommand`).
   if (replyCommandNote(metadata) !== undefined) {
-    const failure = await admitted;
-    if (failure !== undefined) {
-      json(res, 500, errorBody("UnknownError", `OmO did not admit the note: ${errorMessage(failure)}`));
-      return;
-    }
+    pending.outcome = admitted;
+    answerAdmission(res, admission, await admitted);
+    return;
   }
   // OpenChamber 2.3.2 treats anything but 200 + the admitted record as a failed send (captured OpenCode shape).
   json(res, 200, { data: admission });

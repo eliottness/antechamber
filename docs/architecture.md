@@ -310,9 +310,12 @@ message announces it with its `details` at `message_end`, when OmO also
 stores it (pi-agent-core `agent-loop.js` `runAgentLoop`), so the adapter
 delivers the continuation on that event, never on another turn's
 `agent_start`. Busy OmO steers the message into the running turn and answers
-at once: the adapter then reports it enqueued and delivers it when that turn
-reaches it, or withdraws it if the turn ends first (a Stop clears OmO's queued
-input). The send keeps the prompt admission cap until its turn takes the
+at once: the adapter then reports it enqueued and delivers it when a turn takes
+it. OmO keeps it queued past that turn's end, draining it in a run of its own
+(pi-agent-core `agent.js`), and past a Stop, which clears queued input only
+when asked (`modes/rpc/effect-commands.js` `clearQueue`). Only that agent
+process holds it, unstored, so the adapter withdraws it if the process exits
+first. The send keeps the prompt admission cap until its turn takes the
 message, and a deadline only while the agent is idle.
 `continue_from_leaf` does not fit: it refuses any leaf but an assistant reply,
 and after a Run the leaf is the command's `bashExecution` entry. A repeated

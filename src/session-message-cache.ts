@@ -18,16 +18,19 @@ interface SessionMessageCacheServices {
   readonly emit: EventSink;
 }
 
-/** What a client draws of a message: its text and each tool's state, not ids or times a re-parse may renumber. */
+/**
+ * What a client draws of a message: its text and each tool's state with its output or error (a detached eval's card
+ * stays completed while its launch notice becomes the cell's result), not ids or times a re-parse may renumber.
+ */
 function shown(message: OCMessageWithParts): string {
   return JSON.stringify(
-    message.parts.map((part) =>
-      part.type === "tool"
-        ? [part.callID, part.state.status]
-        : part.type === "text" || part.type === "reasoning"
-          ? [part.type, part.text]
-          : [part.type],
-    ),
+    message.parts.map((part) => {
+      if (part.type === "text" || part.type === "reasoning") return [part.type, part.text];
+      if (part.type !== "tool") return [part.type];
+      const { state } = part;
+      const result = state.status === "completed" ? state.output : state.status === "error" ? state.error : "";
+      return [part.callID, state.status, result];
+    }),
   );
 }
 

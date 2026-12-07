@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { readFileSync, writeFileSync } from "node:fs";
 import test, { type TestContext } from "node:test";
 import { parsePiSessionText } from "../src/session-history.js";
 import { AdapterServer } from "../src/server.js";
@@ -126,6 +126,43 @@ test("detached eval completion updates its original card live and from JSONL", a
   assert.equal(reloaded?.id, original.id);
   assert.equal(reloaded?.callID, original.callID);
   assert.equal(reloaded?.state.status === "completed" && reloaded.state.output, "cell output\n");
+});
+
+// A re-parse can change a card that already shows as completed: a detached eval's launch notice becomes its result.
+test("a detached eval another writer finished while dormant is announced by the next refresh", async (t) => {
+  const { h, s } = await started(t);
+  const id = s.info.id;
+  await h.restart();
+  const card = () => tools(h.manager.messages(id) ?? []).find((part) => part.callID === "detached-cell");
+  const launched = card();
+  assert.equal(launched?.state.status, "completed");
+  assert.match(launched?.state.status === "completed" ? launched.state.output : "", /detached and is running/);
+  assert.ok(s.piPath);
+  const raw = readFileSync(s.piPath, "utf8");
+  const last = JSON.parse(raw.trimEnd().split("\n").at(-1) ?? "{}");
+  const done = {
+    type: "custom_message",
+    id: "external-eval-done",
+    parentId: last.id,
+    timestamp: 3000,
+    customType: evaluation.customType,
+    content: evaluation.content,
+    display: false,
+  };
+  writeFileSync(s.piPath, `${raw}${JSON.stringify(done)}\n`);
+  const finished = card();
+  assert.equal(finished?.state.status === "completed" && finished.state.output, "cell output\n");
+  h.events.length = 0;
+  await h.manager.reloadMessages(id);
+  const outputs = h.events.flatMap((event) =>
+    event.type === "message.part.updated" &&
+    event.properties.part.type === "tool" &&
+    event.properties.part.callID === "detached-cell" &&
+    event.properties.part.state.status === "completed"
+      ? [event.properties.part.state.output]
+      : [],
+  );
+  assert.deepEqual(outputs, ["cell output\n"]);
 });
 
 test("failed eval notifications display their error without leaking reminder wrappers", async (t) => {

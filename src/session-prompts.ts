@@ -111,7 +111,8 @@ export class SessionPrompts {
       id: typeof messageID === "string" && messageID !== "" ? messageID : id("msg"),
       sessionID: s.info.id,
       role: "user",
-      time: { created: Date.now() },
+      // A synthetic keeps the time its request was answered with, so a retry gets the same record.
+      time: { created: s.admittingSynthetics?.get(messageID ?? "")?.record.time.created ?? Date.now() },
       agent: getAgentName(),
       model: userMessageModel(s.model ?? model ?? { providerID: "unknown", modelID: "unknown" }, s.thinkingLevel),
       ...(context ? { synthetic: true } : {}),
@@ -239,21 +240,27 @@ export class SessionPrompts {
       this.services.events.deliverInput(s, userMsg.id);
       return;
     }
-    // Queued behind the running turn: delivered when that turn takes it, gone if it ends without it (a Stop clears
-    // OmO's queued input, pi-agent-core agent.js `abort`).
+    // Steered into the running turn: OmO keeps it queued, past that turn's end and past a Stop, until a turn takes it
+    // (pi-agent-core agent.js drains queued steers after `agent_end`). Only this agent process holds it, unstored, so
+    // it is gone if the process exits first.
     enqueued();
-    pi.off("event", onTurn);
+    const settle = (): void => {
+      pi.off("event", onQueued);
+      pi.off("exit", onExit);
+    };
     const onQueued = (event: Record<string, unknown>): void => {
       onTurn(event);
-      if (delivered) {
-        pi.off("event", onQueued);
-        this.services.events.deliverInput(s, userMsg.id);
-      } else if (event.type === "agent_end" && event.willRetry !== true) {
-        pi.off("event", onQueued);
-        this.withdrawUserMessage(s, userMsg.id);
-      }
+      if (!delivered) return;
+      settle();
+      this.services.events.deliverInput(s, userMsg.id);
     };
+    const onExit = (): void => {
+      settle();
+      this.withdrawUserMessage(s, userMsg.id);
+    };
+    pi.off("event", onTurn);
     pi.onEvent(onQueued);
+    pi.onExit(onExit);
   }
 
   private async dispatchPrompt(
@@ -348,6 +355,7 @@ export class SessionPrompts {
   private withdrawUserMessage(s: ManagedSession, messageID: string): void {
     if (s.tree.promptParts) delete s.tree.promptParts[messageID];
     if (s.tree.promptMetadata) delete s.tree.promptMetadata[messageID];
+    if (s.tree.promptDescriptions) delete s.tree.promptDescriptions[messageID];
     s.messages = s.messages?.filter((message) => message.info.id !== messageID);
     this.services.emit(s.info.directory, { type: "message.removed", properties: { sessionID: s.info.id, messageID } });
   }

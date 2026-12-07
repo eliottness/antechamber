@@ -96,7 +96,7 @@ export interface ManagedSession extends ThinkingState {
   replyShell?: { id: string; command: string; startedAtMs: number; answered?: boolean };
   /** Synthetics being admitted, by id, with the record their request was answered with; OpenCode answers a repeated id
    * with the existing admission. An admitted one is found in history instead. */
-  admittingSynthetics?: Map<string, SyntheticAdmission>;
+  admittingSynthetics?: Map<string, { record: SyntheticAdmission; outcome?: Promise<unknown> }>;
   /** Messages a history read put in the cache without announcing them; the next refresh announces them. */
   unannounced?: Set<string>;
 

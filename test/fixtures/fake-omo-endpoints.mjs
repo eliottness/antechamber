@@ -192,23 +192,28 @@ input.on("line", (line) => {
         send({ type: "agent_start" });
         reply(command, true, {});
         hold(() => {
-          for (const message of steered.splice(0)) {
-            const entry = { ...message, id: randomUUID(), parentId: leaf, timestamp: timestamp++ };
-            leaf = entry.id;
-            entries.push(entry);
-            appendFileSync(sessionFile, `${JSON.stringify(entry)}\n`);
-            send({ type: "message_start", message: { ...entry, role: "custom" } });
-            send({ type: "message_end", message: { ...entry, role: "custom" } });
-            const assistant = recordMessage("assistant", `continued: ${entry.content?.[0]?.text ?? ""}`);
-            send({ type: "message_start", message: assistant });
-            send({
-              type: "message_update",
-              assistantMessageEvent: { type: "text_end", contentIndex: 0, content: assistant.content[0].text },
-            });
-            send({ type: "message_end", message: assistant });
-          }
           streaming = false;
           send({ type: "agent_end" });
+          // The agent drains queued steers after the run's end, in a run of their own (pi-agent-core agent.js).
+          if (steered.length > 0) {
+            send({ type: "agent_start" });
+            for (const message of steered.splice(0)) {
+              const entry = { ...message, id: randomUUID(), parentId: leaf, timestamp: timestamp++ };
+              leaf = entry.id;
+              entries.push(entry);
+              appendFileSync(sessionFile, `${JSON.stringify(entry)}\n`);
+              send({ type: "message_start", message: { ...entry, role: "custom" } });
+              send({ type: "message_end", message: { ...entry, role: "custom" } });
+              const assistant = recordMessage("assistant", `continued: ${entry.content?.[0]?.text ?? ""}`);
+              send({ type: "message_start", message: assistant });
+              send({
+                type: "message_update",
+                assistantMessageEvent: { type: "text_end", contentIndex: 0, content: assistant.content[0].text },
+              });
+              send({ type: "message_end", message: assistant });
+            }
+            send({ type: "agent_end" });
+          }
           send({ type: "agent_idle" });
         });
         return;
@@ -346,6 +351,27 @@ input.on("line", (line) => {
           pendingEntries = undefined;
         }
       }
+      // An OmO `user_bash` extension may answer without an exit code (core/extensions/runner.js); JSONL drops it.
+      if (command.command === "fixture-unknown-exit") {
+        const entry = {
+          type: "message",
+          id: randomUUID(),
+          parentId: leaf,
+          timestamp: timestamp++,
+          message: {
+            role: "bashExecution",
+            command: command.command,
+            output: "done",
+            cancelled: false,
+            truncated: false,
+          },
+        };
+        leaf = entry.id;
+        entries.push(entry);
+        if (!noSession) appendFileSync(sessionFile, `${JSON.stringify(entry)}\n`);
+        reply(command, true, { output: "done", cancelled: false, truncated: false });
+        return;
+      }
       if (command.command === "fixture-cancelled") {
         reply(command, true, { output: "", cancelled: true, truncated: false });
         return;
@@ -443,7 +469,8 @@ input.on("line", (line) => {
       reply(command, true, true);
       return;
     case "abort":
-      steered.length = 0;
+      // OmO clears queued input only when asked (modes/rpc/effect-commands.js `clearQueue`).
+      if (command.clearQueue === true) steered.length = 0;
       reply(command, true, true);
       return;
     case "set_model":

@@ -332,9 +332,8 @@ function parseShellResult(value: unknown): ShellResult {
   if (
     !isRecord(value) ||
     typeof value.output !== "string" ||
-    (typeof value.exitCode !== "number" &&
-      value.exitCode !== null &&
-      !(value.cancelled === true && value.exitCode === undefined)) ||
+    // An OmO `user_bash` extension may leave the exit code unknown (core/extensions/runner.js), which JSONL drops.
+    (typeof value.exitCode !== "number" && value.exitCode !== null && value.exitCode !== undefined) ||
     typeof value.cancelled !== "boolean" ||
     typeof value.truncated !== "boolean"
   ) {
@@ -592,7 +591,15 @@ export async function runShellCommand(context: ShellCommandContext): Promise<She
       settle();
       return { kind: "error", message: error };
     }
-    const result = parseShellResult(response.data);
+    let result: ShellResult;
+    try {
+      result = parseShellResult(response.data);
+    } catch (error) {
+      // An answer that cannot be read still ends the shell, as a failed one.
+      failShellMessage(message, command, errorMessage(error), printed());
+      settle();
+      throw error;
+    }
     if (result.cancelled) {
       // OmO's own record of what the stopped command printed, when it kept one.
       const kept =
@@ -604,36 +611,8 @@ export async function runShellCommand(context: ShellCommandContext): Promise<She
     settle();
     return { kind: "completed", message };
   };
-  try {
-    await sessions.update(session.info.id, {});
-    const response = await sessions.sessionRpc<unknown>(
-      session.info.id,
-      { type: "bash", command, executionId: message.parts[0].callID },
-      controller.signal,
-      () => {
-        dispatch[message.info.id] = true;
-        streaming = session.pi;
-        streaming?.onEvent(onOutput);
-        // Only actual dispatch admissions are durable; queued attempts stay in the live cache.
-        (session.tree.localShellTurns ??= []).push({ afterEntryId, messages: [user, message] });
-        // A native result can land beyond the last synchronized leaf.
-        if (!session.tree.revert) delete session.tree.leafId;
-        void sessions.update(session.info.id, {}).catch((error: unknown) => controller.abort(error));
-      },
-      (reply) => {
-        answer = reply;
-        // Nothing is left to stop: `/api/shell` no longer offers it (OmoShells `stoppable`).
-        if (session.replyShell !== undefined) session.replyShell.answered = true;
-      },
-    );
-    if (controller.signal.aborted) throw controller.signal.reason;
-    return finish(response);
-  } catch (error) {
-    if (answer !== undefined) {
-      // OmO's answer is the command's outcome; a later history refresh failure does not change it.
-      if (!controller.signal.aborted) console.error(`[shell] history refresh after bash failed:`, error);
-      return finish(answer);
-    }
+  // No answer from OmO: the command was stopped, or never ran.
+  const unanswered = (error: unknown): ShellExecution => {
     if (controller.signal.aborted) {
       failShellMessage(message, command, interrupted ? "Interrupted by restart" : "Command cancelled", {
         ...streamed(),
@@ -645,6 +624,39 @@ export async function runShellCommand(context: ShellCommandContext): Promise<She
     failShellMessage(message, command, errorMessage(error), printed());
     settle();
     throw error;
+  };
+  try {
+    let response: PiRpcResponse<unknown>;
+    try {
+      await sessions.update(session.info.id, {});
+      response = await sessions.sessionRpc<unknown>(
+        session.info.id,
+        { type: "bash", command, executionId: message.parts[0].callID },
+        controller.signal,
+        () => {
+          dispatch[message.info.id] = true;
+          streaming = session.pi;
+          streaming?.onEvent(onOutput);
+          // Only actual dispatch admissions are durable; queued attempts stay in the live cache.
+          (session.tree.localShellTurns ??= []).push({ afterEntryId, messages: [user, message] });
+          // A native result can land beyond the last synchronized leaf.
+          if (!session.tree.revert) delete session.tree.leafId;
+          void sessions.update(session.info.id, {}).catch((error: unknown) => controller.abort(error));
+        },
+        (reply) => {
+          answer = reply;
+          // Nothing is left to stop: `/api/shell` no longer offers it (OmoShells `stoppable`).
+          if (session.replyShell !== undefined) session.replyShell.answered = true;
+        },
+      );
+      if (controller.signal.aborted) throw controller.signal.reason;
+    } catch (error) {
+      if (answer === undefined) return unanswered(error);
+      // OmO's answer is the command's outcome; a Stop or a history refresh failure after it does not change it.
+      if (!controller.signal.aborted) console.error(`[shell] history refresh after bash failed:`, error);
+      response = answer;
+    }
+    return finish(response);
   } finally {
     streaming?.off("event", onOutput);
     clearTimeout(flush);

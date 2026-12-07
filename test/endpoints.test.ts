@@ -6,6 +6,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import test, { type TestContext } from "node:test";
 import { fileURLToPath } from "node:url";
+import type { SyntheticAdmission } from "../src/managed-session.js";
 import { AdapterServer } from "../src/server.js";
 import type { PiRpcClient } from "../src/pi-rpc.js";
 import { SessionPersistenceError, SessionStore } from "../src/session-store.js";
@@ -1107,14 +1108,20 @@ test("a repeated synthetic id answers with the first admission", { timeout: 30_0
   const id = "msg_250479eec0120D8K5Hs73crqFU";
   const synthetic = `${url}/api/session/${sessionID}/synthetic`;
   const delivered = stream.waitFor("session.inbox.delivered", (event) => event.data?.inboxID === id);
-  assert.equal((await postJson(synthetic, { id, text: "first", description: "first note" })).status, 200);
+  // Every reading of the clock is a later millisecond, so the request and the stored message cannot share one by luck.
+  let clock = Date.now();
+  const now = t.mock.method(Date, "now", () => clock++);
+  const first: unknown = await (await postJson(synthetic, { id, text: "first", description: "first note" })).json();
   await delivered;
+  now.mock.restore();
   const again: unknown = await (await postJson(synthetic, { id, text: "second" })).json();
-  const data = isRecord(again) && isRecord(again.data) ? again.data : undefined;
-  assert.deepEqual(
-    [data?.id, isRecord(data?.payload) ? data.payload.text : undefined, data?.description],
-    [id, "first", "first note"],
-  );
+  assert.ok(isRecord(first) && isRecord(again));
+  assert.deepEqual(again.data, first.data);
+  assert.deepEqual(isRecord(first.data) ? [first.data.id, first.data.payload, first.data.description] : [], [
+    id,
+    { text: "first" },
+    "first note",
+  ]);
   const user = "msg_250479eec0130D8K5Hs73crqFU";
   const idle = stream.waitFor("session.idle", (event) => event.data?.sessionID === sessionID);
   assert.equal((await postJson(`${url}/api/session/${sessionID}/prompt`, { id: user, text: "hello" })).status, 200);
@@ -1132,15 +1139,16 @@ test("a synthetic whose send failed is withdrawn and admitted when sent again", 
   assert.ok(pi);
   const send = pi.command.bind(pi);
   let sends = 0;
-  t.mock.method(pi, "command", (command: Parameters<typeof send>[0], ...rest: unknown[]) => {
+  t.mock.method(pi, "command", (...args: Parameters<typeof send>) => {
+    const [command] = args;
     if (command.type === "send_custom_message" && command.customType !== "antechamber.instructions" && sends++ === 0)
       return Promise.reject(new Error("fixture transport failure"));
-    return send(command, ...(rest as []));
+    return send(...args);
   });
   const id = "msg_250479eec0140D8K5Hs73crqFU";
   const synthetic = `${url}/api/session/${sessionID}/synthetic`;
   const withdrawn = stream.waitFor("session.inbox.cancelled", (event) => event.data?.inboxID === id);
-  assert.equal((await postJson(synthetic, { id, text: "context" })).status, 200);
+  assert.equal((await postJson(synthetic, { id, text: "context", description: "refused label" })).status, 200);
   await withdrawn;
   assert.equal(
     (await listMessages(url, sessionID)).find((message) => message.id === id),
@@ -1150,6 +1158,9 @@ test("a synthetic whose send failed is withdrawn and admitted when sent again", 
   assert.equal((await postJson(synthetic, { id, text: "context" })).status, 200);
   await delivered;
   assert.equal(sends, 2);
+  // The failed attempt's label went with it.
+  const held = (await listMessages(url, sessionID)).find((message) => message.id === id);
+  assert.deepEqual([held?.text, held?.description], ["context", undefined]);
 });
 
 // Busy OmO steers a triggered send into the running turn and answers at once (core/agent-session.js
@@ -1180,6 +1191,10 @@ test("a continuation queued behind a running turn is delivered when the turn tak
     stream.history.filter((event) => event.type === "session.inbox.delivered" && event.data?.inboxID === id),
     [],
   );
+  // A Stop leaves it queued: OmO clears queued input only when asked (modes/rpc/effect-commands.js `clearQueue`).
+  const pi = server["sessions"].get(sessionID)?.pi;
+  assert.ok(pi);
+  assert.equal((await pi.command({ type: "abort", awaitIdle: true })).success, true);
   const delivered = stream.waitFor("session.inbox.delivered", (event) => event.data?.inboxID === id);
   const continued = stream.waitFor(
     "session.text.ended",
@@ -1189,7 +1204,10 @@ test("a continuation queued behind a running turn is delivered when the turn tak
   await Promise.all([delivered, continued]);
 });
 
-test("a queued continuation a Stop dropped is withdrawn", { timeout: 30_000 }, async (t) => {
+// A queued continuation lives only in that agent process until a turn takes and stores it.
+test("a queued continuation is withdrawn when its agent exits first, and can be sent again", {
+  timeout: 30_000,
+}, async (t) => {
   const { url, server } = await startServer(t);
   const sessionID = await createSession(url);
   const stream = startEvents(url, "/api/event");
@@ -1202,24 +1220,28 @@ test("a queued continuation a Stop dropped is withdrawn", { timeout: 30_000 }, a
   assert.equal((await postJson(`${url}/api/session/${sessionID}/prompt`, { text: "fixture-turn-held" })).status, 200);
   await busy;
   const id = "msg_250479eec0160D8K5Hs73crqFU";
+  const continuation = { id, text: "lost continuation", resume: true };
+  const synthetic = `${url}/api/session/${sessionID}/synthetic`;
   const enqueued = stream.waitFor("session.inbox.enqueued", (event) => event.data?.inboxID === id);
-  assert.equal(
-    (await postJson(`${url}/api/session/${sessionID}/synthetic`, { id, text: "dropped continuation", resume: true }))
-      .status,
-    200,
-  );
+  assert.equal((await postJson(synthetic, continuation)).status, 200);
   await enqueued;
   const pi = server["sessions"].get(sessionID)?.pi;
-  assert.ok(pi);
-  // OmO's Stop clears the input it queued (pi-agent-core agent.js `abort`).
-  assert.equal((await pi.command({ type: "abort" })).success, true);
+  assert.ok(pi?.pid !== undefined);
   const withdrawn = stream.waitFor("session.inbox.cancelled", (event) => event.data?.inboxID === id);
-  assert.equal((await releaseHeld(server, sessionID)).success, true);
+  process.kill(pi.pid, "SIGTERM");
   await withdrawn;
-  assert.deepEqual(
-    stream.history.filter((event) => event.type === "session.inbox.delivered" && event.data?.inboxID === id),
-    [],
+  assert.equal(
+    (await listMessages(url, sessionID)).find((message) => message.id === id),
+    undefined,
   );
+  // Sent again, it revives the agent and runs.
+  const delivered = stream.waitFor("session.inbox.delivered", (event) => event.data?.inboxID === id);
+  const continued = stream.waitFor(
+    "session.text.ended",
+    (event) => event.data?.text === "continued: lost continuation",
+  );
+  assert.equal((await postJson(synthetic, continuation)).status, 200);
+  await Promise.all([delivered, continued]);
 });
 
 // OmO's answer is the command's outcome; the history read after it is the adapter's own business.
@@ -1247,6 +1269,66 @@ test("a Run keeps its command's outcome when the history read after it fails", {
   assert.ok(isRecord(end.data?.shell) && isRecord(end.data.output));
   assert.deepEqual([end.data.shell.status, end.data.shell.exit, end.data.output.output], ["exited", 0, "rendered"]);
   assert.equal(isRecord(done.data?.metadata) ? done.data.metadata.state : undefined, "completed");
+});
+
+// A Run's note is answered once OmO admitted it; a retry of it while it is being admitted gets that same answer.
+test("a Run note retried while OmO refuses it gets the same refusal", { timeout: 30_000 }, async (t) => {
+  const { url, server } = await startServer(t);
+  const sessionID = await createSession(url);
+  const note = {
+    ...replyCommandNote("fixture-run unlinked", "msg_250479eec0180D8K5Hs73crqFU"),
+    id: "msg_250479eec0181D8K5Hs73crqFU",
+    text: "fixture-reject-context-held",
+  };
+  const synthetic = `${url}/api/session/${sessionID}/synthetic`;
+  const managed = server["sessions"].get(sessionID);
+  assert.ok(managed);
+  // The route looks a repeated id up among the admissions in flight: the second lookup is the retry's.
+  let lookups = 0;
+  const retried = new Promise<void>((resolveRetry) => {
+    managed.admittingSynthetics = new (class extends Map<
+      string,
+      { record: SyntheticAdmission; outcome?: Promise<unknown> }
+    > {
+      override get(key: string) {
+        if (key === note.id && ++lookups === 2) resolveRetry();
+        return super.get(key);
+      }
+    })();
+  });
+  const first = postJson(synthetic, note);
+  const retry = postJson(synthetic, note);
+  await retried;
+  assert.equal((await releaseHeld(server, sessionID)).success, true);
+  assert.deepEqual(
+    (await Promise.all([first, retry])).map((response) => response.status),
+    [500, 500],
+  );
+});
+
+test("a Run whose result has no exit code ends", { timeout: 30_000 }, async (t) => {
+  const { url } = await startServer(t);
+  const sessionID = await createSession(url);
+  const stream = startEvents(url, "/api/event");
+  t.after(stream.close);
+  await stream.ready;
+  const messageID = "msg_250479eec0190D8K5Hs73crqFU";
+  const shellID = "sh_250479eec0190D8K5Hs73crqFU";
+  const command = "fixture-unknown-exit";
+  assert.equal(
+    (await postJson(`${url}/api/session/${sessionID}/synthetic`, replyCommandNote(command, messageID))).status,
+    200,
+  );
+  const ended = stream.waitFor(
+    "session.shell.ended",
+    (event) => isRecord(event.data?.shell) && event.data.shell.id === shellID,
+  );
+  assert.equal((await postJson(`${url}/api/session/${sessionID}/shell`, { id: messageID, command })).status, 204);
+  const end = await ended;
+  assert.ok(isRecord(end.data?.shell) && isRecord(end.data.output));
+  assert.deepEqual([end.data.shell.status, end.data.shell.exit, end.data.output.output], ["exited", undefined, "done"]);
+  const shell: unknown = await (await fetch(`${url}/api/shell/${shellID}`)).json();
+  assert.equal(isRecord(shell) && isRecord(shell.data) ? shell.data.status : undefined, "exited");
 });
 
 test("shell synthetic users arrive over v2 SSE without an optimistic prompt", { timeout: 30_000 }, async (t) => {
