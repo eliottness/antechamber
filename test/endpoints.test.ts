@@ -2,11 +2,11 @@ import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { EventEmitter } from "node:events";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import type { IncomingMessage } from "node:http";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import test, { type TestContext } from "node:test";
 import { fileURLToPath } from "node:url";
-import type { SyntheticAdmission } from "../src/managed-session.js";
 import { AdapterServer } from "../src/server.js";
 import type { PiRpcClient } from "../src/pi-rpc.js";
 import { SessionPersistenceError, SessionStore } from "../src/session-store.js";
@@ -1204,10 +1204,8 @@ test("a continuation queued behind a running turn is delivered when the turn tak
   await Promise.all([delivered, continued]);
 });
 
-// A queued continuation lives only in that agent process until a turn takes and stores it.
-test("a queued continuation is withdrawn when its agent exits first, and can be sent again", {
-  timeout: 30_000,
-}, async (t) => {
+// OmO stores queued input and delivers it after an agent restart, with the next turn (core/lifecycle-session-binding.js).
+test("a queued continuation survives its agent's exit and rides the next turn", { timeout: 30_000 }, async (t) => {
   const { url, server } = await startServer(t);
   const sessionID = await createSession(url);
   const stream = startEvents(url, "/api/event");
@@ -1220,28 +1218,36 @@ test("a queued continuation is withdrawn when its agent exits first, and can be 
   assert.equal((await postJson(`${url}/api/session/${sessionID}/prompt`, { text: "fixture-turn-held" })).status, 200);
   await busy;
   const id = "msg_250479eec0160D8K5Hs73crqFU";
-  const continuation = { id, text: "lost continuation", resume: true };
+  const metadata = { openchamberReplyCommandContinuation: { shellMessageID: "msg_shell" } };
+  const continuation = { id, text: "kept continuation", metadata, resume: true };
   const synthetic = `${url}/api/session/${sessionID}/synthetic`;
   const enqueued = stream.waitFor("session.inbox.enqueued", (event) => event.data?.inboxID === id);
-  assert.equal((await postJson(synthetic, continuation)).status, 200);
+  const first: unknown = await (await postJson(synthetic, continuation)).json();
   await enqueued;
   const pi = server["sessions"].get(sessionID)?.pi;
   assert.ok(pi?.pid !== undefined);
-  const withdrawn = stream.waitFor("session.inbox.cancelled", (event) => event.data?.inboxID === id);
+  // The held turn keeps the session busy until the agent's exit ends it.
+  const exited = stream.waitFor(
+    "session.status",
+    (event) => event.data?.sessionID === sessionID && isRecord(event.data.status) && event.data.status.type === "idle",
+  );
   process.kill(pi.pid, "SIGTERM");
-  await withdrawn;
-  assert.equal(
-    (await listMessages(url, sessionID)).find((message) => message.id === id),
-    undefined,
-  );
-  // Sent again, it revives the agent and runs.
+  await exited;
+  // Still the Run's continuation, and a retry answers with it rather than queue it twice.
+  const kept = (await listMessages(url, sessionID)).find((message) => message.id === id);
+  assert.deepEqual(kept?.metadata, metadata);
+  const again: unknown = await (await postJson(synthetic, continuation)).json();
+  assert.ok(isRecord(first) && isRecord(again));
+  assert.deepEqual(again.data, first.data);
+  // The revived agent delivers it with the next turn.
   const delivered = stream.waitFor("session.inbox.delivered", (event) => event.data?.inboxID === id);
-  const continued = stream.waitFor(
-    "session.text.ended",
-    (event) => event.data?.text === "continued: lost continuation",
+  await sendPrompt(url, sessionID, "after the restart");
+  await delivered;
+  assert.deepEqual(
+    stream.history.filter((event) => event.data?.inboxID === id).map((event) => event.type),
+    ["session.inbox.enqueued", "session.inbox.delivered"],
   );
-  assert.equal((await postJson(synthetic, continuation)).status, 200);
-  await Promise.all([delivered, continued]);
+  assert.deepEqual((await listMessages(url, sessionID)).find((message) => message.id === id)?.metadata, metadata);
 });
 
 // OmO's answer is the command's outcome; the history read after it is the adapter's own business.
@@ -1281,21 +1287,13 @@ test("a Run note retried while OmO refuses it gets the same refusal", { timeout:
     text: "fixture-reject-context-held",
   };
   const synthetic = `${url}/api/session/${sessionID}/synthetic`;
-  const managed = server["sessions"].get(sessionID);
-  assert.ok(managed);
-  // The route looks a repeated id up among the admissions in flight: the second lookup is the retry's.
-  let lookups = 0;
-  const retried = new Promise<void>((resolveRetry) => {
-    managed.admittingSynthetics = new (class extends Map<
-      string,
-      { record: SyntheticAdmission; outcome?: Promise<unknown> }
-    > {
-      override get(key: string) {
-        if (key === note.id && ++lookups === 2) resolveRetry();
-        return super.get(key);
-      }
-    })();
-  });
+  // The retry is in only once the server has read its whole request; OmO's refusal is released after that.
+  let synthetics = 0;
+  const retried = new Promise<void>((resolveRetry) =>
+    server["server"].on("request", (request: IncomingMessage) => {
+      if (request.url?.endsWith("/synthetic") && ++synthetics === 2) request.once("end", () => resolveRetry());
+    }),
+  );
   const first = postJson(synthetic, note);
   const retry = postJson(synthetic, note);
   await retried;

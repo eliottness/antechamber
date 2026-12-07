@@ -240,27 +240,12 @@ export class SessionPrompts {
       this.services.events.deliverInput(s, userMsg.id);
       return;
     }
-    // Steered into the running turn: OmO keeps it queued, past that turn's end and past a Stop, until a turn takes it
-    // (pi-agent-core agent.js drains queued steers after `agent_end`). Only this agent process holds it, unstored, so
-    // it is gone if the process exits first.
-    enqueued();
-    const settle = (): void => {
-      pi.off("event", onQueued);
-      pi.off("exit", onExit);
-    };
-    const onQueued = (event: Record<string, unknown>): void => {
-      onTurn(event);
-      if (!delivered) return;
-      settle();
-      this.services.events.deliverInput(s, userMsg.id);
-    };
-    const onExit = (): void => {
-      settle();
-      this.withdrawUserMessage(s, userMsg.id);
-    };
+    // Steered into the running turn: OmO keeps it queued until a turn takes it, past that turn's end (pi-agent-core
+    // agent.js drains queued steers after `agent_end`), past a Stop, and past an agent restart, after which it rides
+    // the next turn. It stays enqueued until then, and a retry answers with it.
+    (s.queuedInputs ??= new Set()).add(userMsg.id);
     pi.off("event", onTurn);
-    pi.onEvent(onQueued);
-    pi.onExit(onExit);
+    enqueued();
   }
 
   private async dispatchPrompt(

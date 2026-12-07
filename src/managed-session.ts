@@ -97,6 +97,12 @@ export interface ManagedSession extends ThinkingState {
   /** Synthetics being admitted, by id, with the record their request was answered with; OpenCode answers a repeated id
    * with the existing admission. An admitted one is found in history instead. */
   admittingSynthetics?: Map<string, { record: SyntheticAdmission; outcome?: Promise<unknown> }>;
+  /**
+   * Continuations OmO queued that no turn has taken yet, delivered when one does (PiEventTranslator). OmO stores
+   * queued input and delivers it after an agent restart (core/lifecycle-session-binding.js), so this outlives the
+   * agent process.
+   */
+  queuedInputs?: Set<string>;
   /** Messages a history read put in the cache without announcing them; the next refresh announces them. */
   unannounced?: Set<string>;
 

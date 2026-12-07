@@ -22,9 +22,28 @@ let pendingBash;
 let holdEntries = false;
 let pendingEntries;
 let failNextEntries = false;
-// A turn the test holds open (`fixture-turn-held`), and the triggered sends OmO steered into it.
+// A turn the test holds open (`fixture-turn-held`), and the triggered sends OmO steered into it. OmO stores queued
+// input and restores it after a restart, to ride the next turn (core/lifecycle-session-binding.js), so it is kept in
+// the session directory.
 let streaming = false;
-const steered = [];
+const steeredFile = join(process.cwd(), "fixture-steered.json");
+const steered = existsSync(steeredFile) ? JSON.parse(readFileSync(steeredFile, "utf8")) : [];
+const keepSteered = () => writeFileSync(steeredFile, JSON.stringify(steered));
+/** A turn takes the steered input: OmO stores each message and the loop announces it. */
+function takeSteered() {
+  if (steered.length === 0) return [];
+  const taken = steered.splice(0).map((message) => {
+    const entry = { ...message, id: randomUUID(), parentId: leaf, timestamp: timestamp++ };
+    leaf = entry.id;
+    entries.push(entry);
+    appendFileSync(sessionFile, `${JSON.stringify(entry)}\n`);
+    send({ type: "message_start", message: { ...entry, role: "custom" } });
+    send({ type: "message_end", message: { ...entry, role: "custom" } });
+    return entry;
+  });
+  keepSteered();
+  return taken;
+}
 let compactions = 0;
 const entries = [];
 const generationLog = (event) => {
@@ -186,7 +205,7 @@ input.on("line", (line) => {
         return;
       }
       // A turn held open until the test releases it; a triggered send meanwhile is steered into it, as OmO does
-      // (core/agent-session.js `sendCustomMessage`), and a Stop drops what it has not taken yet.
+      // (core/agent-session.js `sendCustomMessage`), and stays queued until a turn takes it.
       if (text === "fixture-turn-held") {
         streaming = true;
         send({ type: "agent_start" });
@@ -197,13 +216,7 @@ input.on("line", (line) => {
           // The agent drains queued steers after the run's end, in a run of their own (pi-agent-core agent.js).
           if (steered.length > 0) {
             send({ type: "agent_start" });
-            for (const message of steered.splice(0)) {
-              const entry = { ...message, id: randomUUID(), parentId: leaf, timestamp: timestamp++ };
-              leaf = entry.id;
-              entries.push(entry);
-              appendFileSync(sessionFile, `${JSON.stringify(entry)}\n`);
-              send({ type: "message_start", message: { ...entry, role: "custom" } });
-              send({ type: "message_end", message: { ...entry, role: "custom" } });
+            for (const entry of takeSteered()) {
               const assistant = recordMessage("assistant", `continued: ${entry.content?.[0]?.text ?? ""}`);
               send({ type: "message_start", message: assistant });
               send({
@@ -279,13 +292,15 @@ input.on("line", (line) => {
         reply(command, true, {});
         return;
       }
+      send({ type: "agent_start" });
+      // Input OmO restored after a restart rides this turn.
+      takeSteered();
       // OmO stores the prompt's clientMessageId on its user message (observed in a real session file, 2026-11-19).
       recordMessage("user", text, text.startsWith("plain-content:"), command.clientMessageId);
       const assistant = recordMessage(
         "assistant",
         text === "fixture-generation-model" ? `${selectedModel.provider}/${selectedModel.id}` : `reply: ${text}`,
       );
-      send({ type: "agent_start" });
       send({ type: "message_start", message: assistant });
       send({
         type: "message_update",
@@ -470,7 +485,10 @@ input.on("line", (line) => {
       return;
     case "abort":
       // OmO clears queued input only when asked (modes/rpc/effect-commands.js `clearQueue`).
-      if (command.clearQueue === true) steered.length = 0;
+      if (command.clearQueue === true) {
+        steered.length = 0;
+        keepSteered();
+      }
       reply(command, true, true);
       return;
     case "set_model":
@@ -508,6 +526,7 @@ input.on("line", (line) => {
           display: command.display,
           details: command.details,
         });
+        keepSteered();
         reply(command, true, {});
         return;
       }

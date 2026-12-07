@@ -36,6 +36,7 @@ import { getAgentName } from "./agent-name.js";
 import { userMessageModel } from "./thinking-levels.js";
 import { debugLog } from "./misc-routes.js";
 import { envSetting } from "./config.js";
+import { isRecord } from "./guards.js";
 import {
   backgroundID,
   backgroundMessage,
@@ -360,6 +361,14 @@ export class PiEventTranslator {
     s.inputs?.delete(messageID);
   }
 
+  /** A turn took a continuation OmO had queued, maybe in an agent revived since: the loop announces it with its
+   * `details` at `message_end`, when OmO stores it (pi-agent-core agent-loop.js `runAgentLoop`). */
+  private deliverQueued(s: ManagedSession, message: unknown): void {
+    if (!isRecord(message) || message.role !== "custom" || !isRecord(message.details)) return;
+    const id = message.details.messageID;
+    if (typeof id === "string" && s.queuedInputs?.delete(id) === true) this.deliverInput(s, id);
+  }
+
   private reconcileUser(s: ManagedSession, ev: Record<string, unknown>): boolean {
     const message = ev.message as PiFileMessage | undefined;
     if (message?.role !== "user") return false;
@@ -421,6 +430,7 @@ export class PiEventTranslator {
       const ame = (ev.assistantMessageEvent as { type?: string } | undefined)?.type;
       debugLog(`[pi-event] ${String(ev.type)}${ame ? `/${ame}` : ""} ${JSON.stringify(ev).slice(0, 300)}`);
     }
+    if (ev.type === "message_end") this.deliverQueued(s, ev.message);
     switch (ev.type) {
       case "entry_appended":
         this.onTodoEntry(s, ev);
