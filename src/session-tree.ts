@@ -100,14 +100,36 @@ export async function getEntries(pi: PiRpcClient, signal?: AbortSignal): Promise
     if (!response.success && response.errorCode === "not_found" && since !== undefined) continue;
     if (!response.success || !response.data)
       throw new SessionTreeError(response.error ?? "OmO returned no session entries");
-    return disk === undefined
-      ? response.data
-      : {
-          entries: [...disk.entries.slice(0, index + 1), ...response.data.entries],
-          leafId: response.data.leafId,
-          unverifiedPrefix: true,
-        };
+    return catchUpToLeaf(
+      pi,
+      disk === undefined
+        ? response.data
+        : {
+            entries: [...disk.entries.slice(0, index + 1), ...response.data.entries],
+            leafId: response.data.leafId,
+            unverifiedPrefix: true,
+          },
+      signal,
+    );
   }
+}
+
+/**
+ * OmO's get_entries walks a history snapshot and reads the leaf only after the walk (answerGetEntries in senpi's
+ * session-worker.js), so an entry appended meanwhile, such as pi-rules.scan reacting to a navigation, can be the
+ * leaf without being listed. It is committed by then, so reading past the last listed entry returns it.
+ */
+async function catchUpToLeaf(pi: PiRpcClient, tree: Entries, signal?: AbortSignal): Promise<Entries> {
+  for (let attempt = 0; attempt < 3; attempt++) {
+    const since = tree.entries.at(-1)?.id;
+    if (tree.leafId === null || since === undefined || tree.entries.some((entry) => entry.id === tree.leafId))
+      return tree;
+    const response = await pi.command<Entries>({ type: "get_entries", since }, RPC_COMMAND_TIMEOUT_MS, signal);
+    if (!response.success || !response.data)
+      throw new SessionTreeError(response.error ?? "OmO returned no session entries");
+    tree = { ...tree, entries: [...tree.entries, ...response.data.entries], leafId: response.data.leafId };
+  }
+  return tree;
 }
 
 /**

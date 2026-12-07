@@ -7,6 +7,13 @@ and this project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Fixed
+
+- Reverting to a message in a long session no longer fails with "Couldn't revert to that message"
+  (`Native tree refresh did not restore the saved navigation`). OmO can report a leaf that an extension appended
+  while it listed the entries, without listing that entry; antechamber now reads the missing entries before it checks
+  the navigation.
+
 ## [2.1.1] - 2026-12-07
 
 ### Fixed

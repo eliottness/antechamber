@@ -5,7 +5,14 @@ import { join } from "node:path";
 import test from "node:test";
 import type { PiRpcClient, PiRpcCommand } from "../src/pi-rpc.js";
 import type { ManagedSession } from "../src/sessions.js";
-import { type Entries, forkConversation, getEntries, readSessionTree, SessionTreeError } from "../src/session-tree.js";
+import {
+  type Entries,
+  forkConversation,
+  getEntries,
+  readSessionTree,
+  restoredLeaf,
+  SessionTreeError,
+} from "../src/session-tree.js";
 import { bugHarness } from "./bug-harness.js";
 
 const entry = { type: "message", id: "entry", parentId: null, message: { role: "user" } };
@@ -86,6 +93,32 @@ test("large histories can accept prompts and retain the native cursor without ov
   await h.restart();
   await h.manager.prompt(session.id, "after restart", undefined, false, "msg_large_restart");
   assert.ok(h.manager.get(session.id)?.tree.messageEntries.msg_large_restart);
+});
+
+test("an entry appended while get_entries walks its snapshot is read before the leaf is trusted", async () => {
+  // senpi's answerGetEntries lists a snapshot and reads getLeafId() after the walk; a pi-rules.scan entry appended
+  // on session_tree in between is the leaf but is not listed.
+  const listed = [
+    { type: "message", id: "u", parentId: null, message: { role: "user" } },
+    { type: "custom", id: "lifecycle", parentId: "u", customType: "session-lifecycle" },
+  ];
+  const scan = { type: "custom", id: "scan", parentId: "lifecycle", customType: "pi-rules.scan" };
+  const commands: PiRpcCommand[] = [];
+  const pi = {
+    sessionFile: undefined,
+    command: async (command: PiRpcCommand) => {
+      commands.push(command);
+      const entries = "since" in command && command.since === "lifecycle" ? [scan] : listed;
+      return { type: "response", command: command.type, success: true, data: { entries, leafId: "scan" } };
+    },
+  } as unknown as PiRpcClient;
+  const tree = await getEntries(pi);
+  assert.deepEqual(
+    tree.entries.map((entry) => entry.id),
+    ["u", "lifecycle", "scan"],
+  );
+  assert.equal(restoredLeaf(tree, "lifecycle"), true);
+  assert.deepEqual(commands, [{ type: "get_entries" }, { type: "get_entries", since: "lifecycle" }]);
 });
 
 test("a fork at an assistant reply keeps the results of its own tool calls", async () => {
