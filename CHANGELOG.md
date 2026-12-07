@@ -7,6 +7,8 @@ and this project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [2.1.1] - 2026-12-07
+
 ### Fixed
 
 - A shell command, run from a reply's Run button or the composer, or a compaction no longer scrambles the
