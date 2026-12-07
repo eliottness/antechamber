@@ -788,14 +788,21 @@ export class V2EventTranslator {
         step.error = info.error ?? { name: "UnknownError", data: { message: "Provider error" } };
       }
       st.step = step;
-      // OpenChamber 2.x takes the message's creation time from this frame (events.ts `session.step.started`) and
-      // reorders by it. A history refresh re-announces every reply, so `Date.now()` would move them all after the
-      // prompts they answer.
+      // OpenChamber dates the reply from this frame and moves a known message whose date changes to the end of the
+      // list (sync/event-reducer.ts `message.updated`). 2.8 and earlier read the envelope's `created`; 2.9 reads
+      // `data.started`, the field OpenCode 2.4 defines (schema session-event.ts `Step.Started`), and without it
+      // dropped every reply's date.
       frames.push(
         this.frame(
           directory,
           "session.step.started",
-          { sessionID: info.sessionID, assistantMessageID: info.id, agent: step.agent, model: step.model },
+          {
+            sessionID: info.sessionID,
+            assistantMessageID: info.id,
+            agent: step.agent,
+            model: step.model,
+            started: info.time.created,
+          },
           info.time.created,
         ),
       );

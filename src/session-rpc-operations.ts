@@ -170,7 +170,11 @@ export class SessionRpcOperations {
         });
       }
     }
+    // Clients hold every message they were sent. OpenChamber 2.x puts one an event names but its loaded window lacks
+    // at the end of the transcript, so announcing the whole history again moved old turns below the newest one.
+    const sent = new Map(previous.map((message) => [message.info.id, message]));
     for (const message of messages) {
+      if (sent.get(message.info.id) === message) continue;
       this.services.emit(s.info.directory, { type: "message.updated", properties: { info: message.info } });
       for (const part of message.parts) this.services.events.emitPart(s, part);
     }

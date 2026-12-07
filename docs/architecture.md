@@ -240,6 +240,19 @@ after its predecessor completes and before dispatching a bash RPC. A dispatched
 operation retains the ordering barrier until its native reply or timeout. A
 dispatched shell continues to use `abort_bash`.
 
+The refresh after a compact or bash RPC announces only the messages it adds;
+the ones clients were already sent stay silent. OpenChamber 2.x applies a
+`message.updated` for an id its loaded window lacks by appending it, and moves
+a known message whose creation time changes to the end
+(`sync/event-reducer.ts` `message.updated`, `sync/message-ordering.ts`
+`insertMessageInEventOrder`, 2.8.2 and 2.9.0). Announcing the whole history
+after a Run from a reply in OpenChamber 2.9.0 (2026-12-07) moved every earlier
+reply under the shell. For the same reason `session.step.started` carries the
+reply's creation time twice: as the envelope's `created`, which OpenChamber
+2.8.2 dates the message from, and as `data.started`, the OpenCode 2.4 field
+(`schema/src/session-event.ts` `Step.Started`) that 2.9.0 reads instead
+(`lib/opencode/events.ts`).
+
 Adapter-authored shell cards and notices are retained in canonical in-memory
 history, not appended to the revert-notice projection. While reverted, new
 cards are inserted before the hidden redo branch and belong to the last visible

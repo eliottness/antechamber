@@ -7,6 +7,15 @@ and this project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Fixed
+
+- A shell command, run from a reply's Run button or the composer, or a compaction no longer scrambles the
+  conversation in OpenChamber. The history refresh that follows them announced every earlier reply again. OpenChamber
+  2.9 then moved each reply under the newest turn, and any OpenChamber 2.x drew a reply outside the part of the
+  history it had loaded at the end of the conversation, Agent Task cards included. The refresh now announces only
+  what is new. A reply's start time also travels in `session.step.started` as `started`, the field OpenChamber 2.9
+  dates it from, so a reply it already shows keeps its place.
+
 ## [2.1.0] - 2026-12-03
 
 ### Added
