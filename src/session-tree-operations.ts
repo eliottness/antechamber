@@ -123,6 +123,15 @@ export class SessionTreeOperations {
           "A subagent of this session is still running; wait for it to finish before changing the conversation",
         );
       }
+      // OmO hands a queued continuation to whatever branch is live when a turn takes it, even after a restart
+      // (core/lifecycle-session-binding.js), so the conversation must not move under it. History drops records the
+      // transcript already holds.
+      this.services.cache.ensureMessages(s);
+      if (Object.keys(s.tree.queuedInputs ?? {}).length > 0) {
+        throw new SessionTreeError(
+          "A continuation is still queued for the agent's next turn; send a message to deliver it before changing the conversation",
+        );
+      }
       if (!s.pi) await this.services.revive(s);
       const pi = s.pi;
       if (!pi) throw new SessionTreeError("Session cannot be resumed");

@@ -4,10 +4,21 @@ import { appendFileSync, existsSync, readFileSync, watch, writeFileSync } from "
 import { join } from "node:path";
 import { createInterface } from "node:readline";
 
-const sessionId = randomUUID();
-const sessionFile = join(process.cwd(), `fake-endpoints-${sessionId}.jsonl`);
+// A revived agent resumes the session file it is given (`--session`), as OmO does.
+const sessionArg = process.argv.indexOf("--session");
+const resumedFile =
+  sessionArg >= 0 && existsSync(process.argv[sessionArg + 1]) ? process.argv[sessionArg + 1] : undefined;
+const resumed =
+  resumedFile === undefined
+    ? []
+    : readFileSync(resumedFile, "utf8")
+        .split("\n")
+        .filter((line) => line !== "")
+        .map((line) => JSON.parse(line));
+const sessionId = resumed[0]?.id ?? randomUUID();
+const sessionFile = resumedFile ?? join(process.cwd(), `fake-endpoints-${sessionId}.jsonl`);
 const noSession = process.argv.includes("--no-session");
-let leaf;
+let leaf = resumed.at(-1)?.type === "session" ? undefined : resumed.at(-1)?.id;
 let rejectedInstructions = false;
 let selectedModel = { provider: "fake", id: "fake-model" };
 // Startup overrides initialize agent state without writing defaults (senpi dist/cli/args.js:93-104,
@@ -26,9 +37,7 @@ let failNextEntries = false;
 // input and restores it after a restart, to ride the next turn (core/lifecycle-session-binding.js), so it is kept
 // beside the session file.
 let streaming = false;
-// Keyed by the session it belongs to: the file a revived agent resumes (`--session`), else this agent's own.
-const sessionArg = process.argv.indexOf("--session");
-const steeredFile = `${sessionArg >= 0 ? process.argv[sessionArg + 1] : sessionFile}.steered.json`;
+const steeredFile = `${sessionFile}.steered.json`;
 const steered = existsSync(steeredFile) ? JSON.parse(readFileSync(steeredFile, "utf8")) : [];
 const keepSteered = () => writeFileSync(steeredFile, JSON.stringify(steered));
 /** A turn takes the steered input: OmO stores each message and the loop announces it. */
@@ -47,7 +56,7 @@ function takeSteered() {
   return taken;
 }
 let compactions = 0;
-const entries = [];
+const entries = resumed.slice(1);
 const generationLog = (event) => {
   if (noSession && process.env.FAKE_OMO_GENERATION_LOG)
     appendFileSync(process.env.FAKE_OMO_GENERATION_LOG, `${JSON.stringify({ event, pid: process.pid })}\n`);
@@ -81,7 +90,7 @@ const catalogState = () => {
   return existsSync(file) ? JSON.parse(readFileSync(file, "utf8")) : {};
 };
 
-if (!noSession) {
+if (!noSession && resumedFile === undefined) {
   writeFileSync(
     sessionFile,
     `${JSON.stringify({
@@ -210,7 +219,11 @@ input.on("line", (line) => {
       // (core/agent-session.js `sendCustomMessage`), and stays queued until a turn takes it.
       if (text === "fixture-turn-held") {
         streaming = true;
+        // The loop announces the prompt it runs (pi-agent-core agent-loop.js `runAgentLoop`).
+        const user = recordMessage("user", text, false, command.clientMessageId);
         send({ type: "agent_start" });
+        send({ type: "message_start", message: user, clientMessageId: command.clientMessageId });
+        send({ type: "message_end", message: user, clientMessageId: command.clientMessageId });
         reply(command, true, {});
         hold(() => {
           streaming = false;

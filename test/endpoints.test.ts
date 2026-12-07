@@ -1277,6 +1277,48 @@ test("a Run keeps its command's outcome when the history read after it fails", {
   assert.equal(isRecord(done.data?.metadata) ? done.data.metadata.state : undefined, "completed");
 });
 
+// OmO would hand a queued continuation to whatever branch is live when a turn takes it.
+test("the conversation cannot change while a continuation is queued", { timeout: 30_000 }, async (t) => {
+  const { url, server } = await startServer(t);
+  const sessionID = await createSession(url);
+  const stream = startEvents(url, "/api/event");
+  t.after(stream.close);
+  await stream.ready;
+  await sendPrompt(url, sessionID, "before the run");
+  const earlier = (await listMessages(url, sessionID)).find((message) => message.type === "user");
+  assert.ok(earlier !== undefined && typeof earlier.id === "string");
+  const busy = stream.waitFor(
+    "session.status",
+    (event) => isRecord(event.data?.status) && event.data.status.type === "busy",
+  );
+  assert.equal((await postJson(`${url}/api/session/${sessionID}/prompt`, { text: "fixture-turn-held" })).status, 200);
+  await busy;
+  const id = "msg_250479eec01b0D8K5Hs73crqFU";
+  const enqueued = stream.waitFor("session.inbox.enqueued", (event) => event.data?.inboxID === id);
+  const continuation = { id, text: "pinned continuation", resume: true };
+  assert.equal((await postJson(`${url}/api/session/${sessionID}/synthetic`, continuation)).status, 200);
+  await enqueued;
+  // The agent stops before taking it: the session is idle while OmO still holds the continuation for its next turn.
+  const pi = server["sessions"].get(sessionID)?.pi;
+  assert.ok(pi?.pid !== undefined);
+  const idle = stream.waitForAfter(
+    stream.mark(),
+    "session.status",
+    (event) => event.data?.sessionID === sessionID && isRecord(event.data.status) && event.data.status.type === "idle",
+  );
+  process.kill(pi.pid, "SIGTERM");
+  await idle;
+  const revert = await postJson(`${url}/api/session/${sessionID}/revert/stage`, { messageID: earlier.id });
+  assert.equal(revert.status, 400);
+  assert.equal((await postJson(`${url}/api/session/${sessionID}/fork`, { messageID: earlier.id })).status, 400);
+  assert.ok((await listMessages(url, sessionID)).some((message) => message.id === id));
+  // Once a turn took it, the conversation can change again.
+  const delivered = stream.waitFor("session.inbox.delivered", (event) => event.data?.inboxID === id);
+  await sendPrompt(url, sessionID, "deliver it");
+  await delivered;
+  assert.equal((await postJson(`${url}/api/session/${sessionID}/revert/stage`, { messageID: earlier.id })).status, 200);
+});
+
 // OmO also keeps the queued continuation across a restart of antechamber, which must not forget it either.
 test("a queued continuation survives an adapter restart and rides the next turn", { timeout: 30_000 }, async (t) => {
   const { url, server, directory } = await startServer(t);

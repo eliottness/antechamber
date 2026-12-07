@@ -319,7 +319,10 @@ restart: it stores queued input and delivers it with the next turn
 continuation is kept in the session's saved tree state (`queuedInputs`), not
 in the agent process: history lists it as a pending synthetic until the
 transcript holds it, a retry answers with it instead of queueing it again, and
-its delivery is reported when a turn of any later agent process takes it. The send keeps the prompt admission cap until its turn takes the
+its delivery is reported when a turn of any later agent process takes it.
+OmO hands that input to whatever branch is live when a turn takes it, so fork,
+revert, unrevert and revert commit are refused while one is queued, as they are
+while the session is busy. The send keeps the prompt admission cap until its turn takes the
 message, and a deadline only while the agent is idle.
 `continue_from_leaf` does not fit: it refuses any leaf but an assistant reply,
 and after a Run the leaf is the command's `bashExecution` entry. A repeated
