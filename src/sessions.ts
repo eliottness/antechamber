@@ -662,8 +662,9 @@ export class SessionManager {
     command: Omit<PiRpcCommand, "id">,
     signal?: AbortSignal,
     onDispatch?: () => void,
+    onResponse?: (response: PiRpcResponse<T>) => void,
   ): Promise<PiRpcResponse<T>> {
-    return this.rpc.sessionRpc<T>(sessionId, command, signal, onDispatch);
+    return this.rpc.sessionRpc<T>(sessionId, command, signal, onDispatch, onResponse);
   }
 
   /**
@@ -687,11 +688,12 @@ export class SessionManager {
     delivery: "steer" | "queue" = "steer",
     parts?: readonly OCPromptPart[],
     metadata?: Record<string, unknown>,
+    resume = false,
   ): Promise<void> {
     const s = this.get(sessionId);
     if (!s) throw new Error(`unknown session: ${sessionId}`);
     return this.operations.run(s, () =>
-      this.prompts.promptLive(s, text, model, noReply, messageID, delivery, parts, metadata),
+      this.prompts.promptLive(s, text, model, noReply, messageID, delivery, parts, metadata, resume),
     );
   }
 

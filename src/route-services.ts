@@ -76,7 +76,10 @@ export function modelRefFromBody(model: unknown, variant?: unknown): ModelSelect
   return { providerID: model.providerID, modelID, ...(typeof level === "string" ? { variant: level } : {}) };
 }
 
-/** Both async APIs acknowledge admission; failures must reach SSE and history. */
+/**
+ * Both async APIs acknowledge admission; failures must reach SSE and history. The returned promise settles with the
+ * admission's failure, or undefined once admitted, for a caller that answers only after admission.
+ */
 export function promptAsync(
   services: RouteServices,
   session: ManagedSession,
@@ -87,20 +90,25 @@ export function promptAsync(
   delivery: "steer" | "queue" = "steer",
   parts?: readonly OCPromptPart[],
   metadata?: Record<string, unknown>,
-): void {
-  void services.sessions
-    .prompt(session.info.id, text, model, noReply, messageID, delivery, parts, metadata)
-    .catch((error: unknown) => {
-      // Context that never reached the agent cannot stand in for a prompt's text.
-      if (noReply && messageID !== undefined) session.pendingContext?.delete(messageID);
-      // The agent stopped: the session's exit handler already shows why, once.
-      if (error instanceof PiStoppedError) return;
-      announceSessionError(
-        { sessions: services.sessions, session, emit: services.broadcast },
-        error instanceof Error ? error.name : "UnknownError",
-        errorMessage(error),
-      );
-    });
+  resume = false,
+): Promise<unknown> {
+  return services.sessions
+    .prompt(session.info.id, text, model, noReply, messageID, delivery, parts, metadata, resume)
+    .then(
+      () => undefined,
+      (error: unknown) => {
+        // Context that never reached the agent cannot stand in for a prompt's text.
+        if (noReply && messageID !== undefined) session.pendingContext?.delete(messageID);
+        // The agent stopped: the session's exit handler already shows why, once.
+        if (!(error instanceof PiStoppedError))
+          announceSessionError(
+            { sessions: services.sessions, session, emit: services.broadcast },
+            error instanceof Error ? error.name : "UnknownError",
+            errorMessage(error),
+          );
+        return error;
+      },
+    );
 }
 
 type ShellRouteResult =
@@ -118,11 +126,13 @@ export async function runSessionShell(
   const command = parseShellCommand(body);
   if (command === undefined) return { kind: "input" };
   if (session.status.type !== "idle") return { kind: "busy" };
+  const messageID = isRecord(body) && typeof body.id === "string" && body.id !== "" ? body.id : undefined;
   const result = await runShellCommand({
     sessions: services.sessions,
     session,
     command,
     emit: services.broadcast,
+    ...(messageID !== undefined ? { messageID } : {}),
   });
   return result.kind === "error" ? result : { kind: "success", message: result.message };
 }

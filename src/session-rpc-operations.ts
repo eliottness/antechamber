@@ -78,6 +78,7 @@ export class SessionRpcOperations {
     command: Omit<PiRpcCommand, "id">,
     signal?: AbortSignal,
     onDispatch?: () => void,
+    onResponse?: (response: PiRpcResponse<T>) => void,
   ): Promise<PiRpcResponse<T>> {
     const s = this.services.get(sessionId);
     if (!s) throw new Error(`unknown session: ${sessionId}`);
@@ -128,6 +129,7 @@ export class SessionRpcOperations {
           this.services.events.releaseCompactionEnd(s);
         }
       }
+      onResponse?.(response);
       if (!signal?.aborted && response.success && (command.type === "compact" || command.type === "bash"))
         await this.reloadMessagesLive(s, signal);
       return response;
@@ -170,7 +172,14 @@ export class SessionRpcOperations {
         });
       }
     }
+    // Clients hold every message they were sent. OpenChamber 2.x puts one an event names but its loaded window lacks
+    // at the end of the transcript, so announcing the whole history again moved old turns below the newest one.
+    // A history read during the operation can already hold a new row (`SessionManager.messages`); it was not sent.
+    const sent = new Map(previous.map((message) => [message.info.id, message]));
+    const unannounced = s.unannounced;
+    delete s.unannounced;
     for (const message of messages) {
+      if (sent.get(message.info.id) === message && !unannounced?.has(message.info.id)) continue;
       this.services.emit(s.info.directory, { type: "message.updated", properties: { info: message.info } });
       for (const part of message.parts) this.services.events.emitPart(s, part);
     }

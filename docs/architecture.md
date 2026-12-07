@@ -240,6 +240,19 @@ after its predecessor completes and before dispatching a bash RPC. A dispatched
 operation retains the ordering barrier until its native reply or timeout. A
 dispatched shell continues to use `abort_bash`.
 
+The refresh after a compact or bash RPC announces only the messages it adds;
+the ones clients were already sent stay silent. OpenChamber 2.x applies a
+`message.updated` for an id its loaded window lacks by appending it, and moves
+a known message whose creation time changes to the end
+(`sync/event-reducer.ts` `message.updated`, `sync/message-ordering.ts`
+`insertMessageInEventOrder`, 2.8.2 and 2.9.0). Announcing the whole history
+after a Run from a reply in OpenChamber 2.9.0 (2026-12-07) moved every earlier
+reply under the shell. For the same reason `session.step.started` carries the
+reply's creation time twice: as the envelope's `created`, which OpenChamber
+2.8.2 dates the message from, and as `data.started`, the OpenCode 2.4 field
+(`schema/src/session-event.ts` `Step.Started`) that 2.9.0 reads instead
+(`lib/opencode/events.ts`).
+
 Adapter-authored shell cards and notices are retained in canonical in-memory
 history, not appended to the revert-notice projection. While reverted, new
 cards are inserted before the hidden redo branch and belong to the last visible
@@ -255,6 +268,67 @@ command with `session.shell.started` / `session.shell.ended`, and OpenChamber
 (reported 2026-11-18), so the adapter sends neither. The `bash` card stays
 because it carries live `metadata.output`; the shell row only gets output from
 `session.shell.ended`.
+
+A Run from a reply's command block in OpenChamber 2.9 is the exception.
+OpenChamber first admits a note (`metadata.openchamberReplyCommand`) naming the
+shell message id it minted, then sends `POST /shell` with that `id`
+(`sync/reply-commands.ts` `runReplyCommand`). The block finds its run only
+through OpenCode 2.4's records: a `shell` message under that id and, once the
+command ended, the user notification with `metadata: {source: "shell",
+shellID, state}` (`lib/opencode/reply-command.ts` `findReplyCommandRun`;
+OpenCode 2.4.4 `core/session/session.ts` `shell`, `core/shell/result.ts`
+`userNotification`). It reads the running output and stops the command
+through `/api/shell` (`components/chat/markdown/useReplyCommand.ts`), and
+after the notification it continues the agent with a synthetic message that
+carries `resume: true`. Without those records the block offered Run again and
+the agent never continued (ses_dafff41e5ffe32CcXpLc0elBcf, 2026-12-07).
+
+So a shell whose id a note reserved keeps its bash card internally, named
+`<id>u` / `<id>z` so a restart rebinds it under the client's id, but v2
+lists and announces it as those records instead of the user turn and the card.
+The note's route answers only once OmO admitted the note, and OpenChamber
+waits for that answer before it sends the command, so the shell route decides
+at once, from history: the command is a Run when an admitted note (bound to
+its native entry, which also holds after an adapter restart) reserved its id
+for this command, and nobody else holds the id. That test and the Run's claim
+on `/api/shell` happen before the request first yields, so two sessions
+cannot take one id. A refused note fails its request, and a shell sent anyway
+is an ordinary one. `/api/shell` lists the command from the request on, and
+`DELETE` stops it: before OmO runs it, the command then never runs; while it
+runs, with `abort_bash`. Once OmO answered, Stop is refused, and OmO's
+answer stays the outcome even if the history refresh after it fails. A fork
+inherits a finished Run with its note, card and reply identities, since OmO
+keeps entry ids when it forks (`core/session-manager.js`
+`createBranchedSession`); a Run still owed its continuation stays the
+parent's.
+
+A resume synthetic is admitted with `send_custom_message` `triggerTurn:
+true`. OmO answers such a send only when its turn ends (senpi 2026.11.23
+`core/agent-session.js` `sendCustomMessage` awaits `_promptAgent`) and reads
+RPC lines concurrently (`modes/rpc/rpc-mode.js`). The turn that takes the
+message announces it with its `details` at `message_end`, when OmO also
+stores it (pi-agent-core `agent-loop.js` `runAgentLoop`), so the adapter
+delivers the continuation on that event, never on another turn's
+`agent_start`. Busy OmO steers the message into the running turn and answers
+at once: the adapter then reports it enqueued and delivers it when a turn takes
+it. OmO keeps it queued past that turn's end, draining it in a run of its own
+(pi-agent-core `agent.js`), past a Stop, which clears queued input only when
+asked (`modes/rpc/effect-commands.js` `clearQueue`), and past an agent
+restart: it stores queued input and delivers it with the next turn
+(`core/lifecycle-session-binding.js`). It does so across a restart of antechamber as well, so the
+continuation is kept in the session's saved tree state (`queuedInputs`), not
+in the agent process: history lists it as a pending synthetic until the
+transcript holds it, a retry answers with it instead of queueing it again, and
+its delivery is reported when a turn of any later agent process takes it.
+OmO hands that input to whatever branch is live when a turn takes it, so fork,
+revert, unrevert and revert commit are refused while one is queued, as they are
+while the session is busy. The send keeps the prompt admission cap until its turn takes the
+message, and a deadline only while the agent is idle.
+`continue_from_leaf` does not fit: it refuses any leaf but an assistant reply,
+and after a Run the leaf is the command's `bashExecution` entry. A repeated
+continuation id answers with the existing admission (OpenCode
+`core/session/inbox.ts` `reconcile`), so two clients cannot run it twice.
+Typed `!` commands keep the bash card.
 
 ### Event translation
 

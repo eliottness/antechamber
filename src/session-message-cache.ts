@@ -18,6 +18,22 @@ interface SessionMessageCacheServices {
   readonly emit: EventSink;
 }
 
+/**
+ * What a client draws of a message: its text and each tool's state with its output or error (a detached eval's card
+ * stays completed while its launch notice becomes the cell's result), not ids or times a re-parse may renumber.
+ */
+function shown(message: OCMessageWithParts): string {
+  return JSON.stringify(
+    message.parts.map((part) => {
+      if (part.type === "text" || part.type === "reasoning") return [part.type, part.text];
+      if (part.type !== "tool") return [part.type];
+      const { state } = part;
+      const result = state.status === "completed" ? state.output : state.status === "error" ? state.error : "";
+      return [part.callID, state.status, result];
+    }),
+  );
+}
+
 export class SessionMessageCache {
   constructor(private readonly services: SessionMessageCacheServices) {}
 
@@ -47,7 +63,20 @@ export class SessionMessageCache {
   }
 
   refreshMessageCache(s: ManagedSession, replaceNative = false): OCMessageWithParts[] {
+    const loaded = s.messages !== undefined;
     const previous = s.messages ?? [];
+    const known = new Map(previous.map((message) => [message.info.id, message]));
+    const added = (messages: OCMessageWithParts[]): OCMessageWithParts[] => {
+      // Rows this refresh adds to a history clients already hold, or whose shown content it changed (another writer
+      // finished a cached tool); a refresh that announces them clears this.
+      if (loaded)
+        for (const message of messages) {
+          const before = known.get(message.info.id);
+          if (before === undefined || (before !== message && shown(before) !== shown(message)))
+            (s.unannounced ??= new Set()).add(message.info.id);
+        }
+      return messages;
+    };
     // Keep the live list during the re-parse: with a pending shell turn the parse binds entries to visible
     // messages, and an empty list would give every unbound live reply a second, restored `_r` copy.
     const native = this.ensureMessages(s, true);
@@ -60,7 +89,7 @@ export class SessionMessageCache {
         if (next < native.length) index = next + 1;
         else if (s.tree.messageEntries[message.info.id] === undefined) native.splice(index++, 0, message);
       }
-      return native;
+      return added(native);
     }
     const parsed = new Map(native.map((message) => [message.info.id, message]));
     s.messages = previous.flatMap((message) => {
@@ -70,6 +99,6 @@ export class SessionMessageCache {
       return [message];
     });
     s.messages.push(...parsed.values());
-    return s.messages;
+    return added(s.messages);
   }
 }

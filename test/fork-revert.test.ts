@@ -18,6 +18,7 @@ import {
   shellUserMessage,
 } from "../src/session-commands.js";
 import type { PiRpcClient } from "../src/pi-rpc.js";
+import type { OCEvent } from "../src/types.js";
 import { compactionMessages } from "../src/pi-event-translation.js";
 
 function setup(t: TestContext) {
@@ -894,6 +895,66 @@ test("dormant history refreshes a cached tool when its native result arrives", {
   assert.ok(completed?.type === "tool" && completed.state.status === "completed");
   assert.equal(completed.state.output, "done\n");
   assert.equal(cold.get(id)?.pi, undefined);
+});
+
+// A silent read took the finished tool into the cache; the next live refresh must still tell clients it finished.
+test("a tool another writer finished while dormant is announced by the next refresh", {
+  timeout: 30_000,
+}, async (t) => {
+  const { manager, dir, state } = setup(t);
+  const { s, id } = await turns(manager, dir);
+  assert.ok(s.piPath);
+  await manager.disposeAll();
+  const raw = readFileSync(s.piPath, "utf8");
+  const last = JSON.parse(raw.trimEnd().split("\n").at(-1) ?? "{}");
+  const call = {
+    type: "message",
+    id: "external-call",
+    parentId: last.id,
+    timestamp: "2026-10-19T00:00:00.000Z",
+    message: {
+      role: "assistant",
+      stopReason: "toolUse",
+      content: [{ type: "toolCall", id: "external-tool", name: "bash", arguments: { command: "echo done" } }],
+    },
+  };
+  writeFileSync(s.piPath, `${raw}${JSON.stringify(call)}\n`);
+  const events: OCEvent[] = [];
+  const cold = new SessionManager((_directory, event) => events.push(event as OCEvent), new SessionStore(state), dir);
+  t.after(() => cold.disposeAll());
+  const status = () => {
+    const part = cold
+      .messages(id)
+      ?.flatMap((message) => message.parts)
+      .find((item) => item.type === "tool" && item.callID === "external-tool");
+    return part?.type === "tool" ? part.state.status : undefined;
+  };
+  assert.equal(status(), "running");
+  const result = {
+    type: "message",
+    id: "external-result",
+    parentId: call.id,
+    timestamp: "2026-10-19T00:00:01.000Z",
+    message: { role: "toolResult", toolCallId: "external-tool", content: [{ type: "text", text: "done\n" }] },
+  };
+  writeFileSync(s.piPath, `${readFileSync(s.piPath, "utf8")}${JSON.stringify(result)}\n`);
+  assert.equal(status(), "completed");
+  events.length = 0;
+  assert.equal((await cold.sessionRpc(id, { type: "bash", command: "true" })).success, true);
+  const finished = events.filter(
+    (event) =>
+      event.type === "message.part.updated" &&
+      event.properties.part.type === "tool" &&
+      event.properties.part.callID === "external-tool",
+  );
+  assert.deepEqual(
+    finished.map((event) =>
+      event.type === "message.part.updated" && event.properties.part.type === "tool"
+        ? event.properties.part.state.status
+        : undefined,
+    ),
+    ["completed"],
+  );
 });
 
 test("dormant refresh preserves native rows with legacy compaction ID collisions", { timeout: 30_000 }, async (t) => {

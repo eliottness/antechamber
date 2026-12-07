@@ -3,10 +3,11 @@ import { errorMessage } from "./guards.js";
 import { HttpError, errorBody, json, RequestBodyError } from "./http.js";
 import { SHELL_CANCELLATION_KEY } from "./omo-shells.js";
 import { nativePromptInput, parsePromptParts, v2PromptAttachments, v2PromptParts } from "./prompt-parts.js";
-import { optionalRecord, optionalString, readDelivery } from "./request-body.js";
+import { optionalBoolean, optionalRecord, optionalString, readDelivery } from "./request-body.js";
+import type { SyntheticAdmission } from "./managed-session.js";
 import { sessionRoute, type SessionContext } from "./route-context.js";
 import { modelRefFromBody, promptAsync, runSessionShell, runSessionSlash } from "./route-services.js";
-import { announceSessionError, compactSession, unsupportedShare } from "./session-commands.js";
+import { announceSessionError, compactSession, replyCommandNote, unsupportedShare } from "./session-commands.js";
 
 /** OpenChamber's subagent stop note (subagent-run.ts `subagentCancellationNote`). */
 const SUBAGENT_CANCELLATION_KEY = "openchamberSubagentCancellation";
@@ -73,6 +74,40 @@ async function compact({ services, req, res, sessionId, managed }: SessionContex
   json(res, 200, { data: admission.item });
 }
 
+/**
+ * The admission a repeated synthetic id answers with, as OpenCode does (core/session/inbox.ts `reconcile`): the one
+ * being admitted, with the outcome a Run note's answer waits for, or the admitted synthetic on the conversation. An id
+ * another kind of message holds is a conflict.
+ */
+function existingSynthetic(
+  services: SessionContext["services"],
+  managed: SessionContext["managed"],
+  id: string,
+): { record: SyntheticAdmission; outcome?: Promise<unknown> } | "conflict" | undefined {
+  const admitting = managed.admittingSynthetics?.get(id);
+  if (admitting !== undefined) return admitting;
+  const held = services.sessions.messages(managed.info.id)?.find((message) => message.info.id === id);
+  if (held === undefined) return undefined;
+  if (held.info.role !== "user" || held.info.synthetic !== true) return "conflict";
+  const text = held.parts.map((part) => (part.type === "text" ? part.text : "")).join("");
+  return {
+    record: {
+      id,
+      sessionID: managed.info.id,
+      time: { created: held.info.time.created },
+      type: "synthetic",
+      payload: { text },
+      ...(held.info.description !== undefined ? { description: held.info.description } : {}),
+    },
+  };
+}
+
+/** A Run's note is answered once OmO admitted it, so a retry gets the same answer as the first request. */
+function answerAdmission(res: SessionContext["res"], record: SyntheticAdmission, failure: unknown): void {
+  if (failure === undefined) json(res, 200, { data: record });
+  else json(res, 500, errorBody("UnknownError", `OmO did not admit the note: ${errorMessage(failure)}`));
+}
+
 async function synthetic({ services, req, res, sessionId, managed }: SessionContext) {
   const body = await services.body(req);
   if (typeof body.text !== "string" || body.text.trim() === "") {
@@ -81,6 +116,10 @@ async function synthetic({ services, req, res, sessionId, managed }: SessionCont
   }
   const delivery = readDelivery(body, "BadRequestError") ?? "steer";
   const metadata = optionalRecord(body, "metadata");
+  // OpenChamber 2.9 continues the agent after a Run from a reply with `resume: true` (sync/reply-commands.ts
+  // `continueFromReplyCommand`). OpenCode wakes the session unless `resume` is false; only an explicit true starts a
+  // turn here, since older clients sent notes and quotes without the field.
+  const resume = optionalBoolean(body, "resume", "BadRequestError") === true;
   const unstoppable = cancelledShells(metadata).filter((id) => !services.sessions.shells.stoppable(id));
   if (unstoppable.length > 0) {
     // OpenChamber sends this note before it removes the shells and stops nothing when the note fails:
@@ -88,7 +127,10 @@ async function synthetic({ services, req, res, sessionId, managed }: SessionCont
     json(
       res,
       400,
-      errorBody("UnsupportedError", `OmO cannot stop ${unstoppable.join(", ")}: only eval cells can be stopped`),
+      errorBody(
+        "UnsupportedError",
+        `OmO cannot stop ${unstoppable.join(", ")}: only eval cells and a command run from a reply can be stopped`,
+      ),
     );
     return;
   }
@@ -98,24 +140,56 @@ async function synthetic({ services, req, res, sessionId, managed }: SessionCont
     json(res, 400, errorBody("UnsupportedError", "OmO cannot stop a subagent from OpenChamber"));
     return;
   }
-  const messageID = typeof body.id === "string" && body.id !== "" ? body.id : `msg_${randomUUID().replaceAll("-", "")}`;
-  const text = body.text;
   if (body.description !== undefined && typeof body.description !== "string")
     throw new RequestBodyError(400, "description must be a string");
+  const requested = typeof body.id === "string" && body.id !== "" ? body.id : undefined;
+  // A second client continuing the same Run must not start a second turn.
+  const existing = requested === undefined ? undefined : existingSynthetic(services, managed, requested);
+  if (existing === "conflict") {
+    json(res, 409, errorBody("ConflictError", "Message ID already in use"));
+    return;
+  }
+  if (existing !== undefined) {
+    answerAdmission(res, existing.record, await existing.outcome);
+    return;
+  }
+  const messageID = requested ?? `msg_${randomUUID().replaceAll("-", "")}`;
+  const admission: SyntheticAdmission = {
+    id: messageID,
+    sessionID: sessionId,
+    time: { created: Date.now() },
+    type: "synthetic",
+    payload: { text: body.text },
+    ...(body.description !== undefined ? { description: body.description } : {}),
+  };
+  const admitting = (managed.admittingSynthetics ??= new Map());
+  const pending: { record: SyntheticAdmission; outcome?: Promise<unknown> } = { record: admission };
+  admitting.set(messageID, pending);
   if (body.description !== undefined) (managed.tree.promptDescriptions ??= {})[messageID] = body.description;
-  (managed.pendingContext ??= new Set()).add(messageID);
-  promptAsync(services, managed, text, undefined, true, messageID, delivery, undefined, metadata);
+  // A continuation is its own turn's input, not context waiting for the next prompt.
+  if (!resume) (managed.pendingContext ??= new Set()).add(messageID);
+  const admitted = promptAsync(
+    services,
+    managed,
+    body.text,
+    undefined,
+    true,
+    messageID,
+    delivery,
+    undefined,
+    metadata,
+    resume,
+  );
+  void admitted.then(() => admitting.delete(messageID));
+  // A Run's note is answered once OmO admitted it: OpenChamber runs the command only after a successful note, and the
+  // command is a Run only if its note is on the conversation (session-commands.ts `runShellCommand`).
+  if (replyCommandNote(metadata) !== undefined) {
+    pending.outcome = admitted;
+    answerAdmission(res, admission, await admitted);
+    return;
+  }
   // OpenChamber 2.3.2 treats anything but 200 + the admitted record as a failed send (captured OpenCode shape).
-  json(res, 200, {
-    data: {
-      id: messageID,
-      sessionID: sessionId,
-      time: { created: Date.now() },
-      type: "synthetic",
-      payload: { text },
-      ...(body.description !== undefined ? { description: body.description } : {}),
-    },
-  });
+  json(res, 200, { data: admission });
 }
 
 export const turnRoutes = [
@@ -218,7 +292,7 @@ export const turnRoutes = [
     );
     const delivery = readDelivery(body, "BadRequestError") ?? "steer";
     managed.pendingContext?.clear();
-    promptAsync(
+    void promptAsync(
       services,
       managed,
       text,

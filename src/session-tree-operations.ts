@@ -16,6 +16,7 @@ import {
   SessionTreeError,
   unrevertConversation,
 } from "./session-tree.js";
+import { inheritReplyRuns } from "./session-commands.js";
 import type { OCSession } from "./types.js";
 
 interface SessionTreeOperationsServices {
@@ -62,6 +63,7 @@ export class SessionTreeOperations {
         if (s.instructions !== undefined) child.instructions = structuredClone(s.instructions);
         const childTree = await getEntries(pi);
         child.tree.leafId = childTree.leafId;
+        inheritReplyRuns(s, child, childTree.entries);
         this.services.cache.ensureMessages(child);
         this.services.wirePi(child, pi);
         this.services.lifecycle.touch(child);
@@ -119,6 +121,15 @@ export class SessionTreeOperations {
       if (s.hasRunningChildren()) {
         throw new SessionTreeError(
           "A subagent of this session is still running; wait for it to finish before changing the conversation",
+        );
+      }
+      // OmO hands a queued continuation to whatever branch is live when a turn takes it, even after a restart
+      // (core/lifecycle-session-binding.js), so the conversation must not move under it. History drops records the
+      // transcript already holds.
+      this.services.cache.ensureMessages(s);
+      if (Object.keys(s.tree.queuedInputs ?? {}).length > 0) {
+        throw new SessionTreeError(
+          "A continuation is still queued for the agent's next turn; send a message to deliver it before changing the conversation",
         );
       }
       if (!s.pi) await this.services.revive(s);

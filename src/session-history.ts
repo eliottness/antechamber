@@ -361,6 +361,8 @@ export function parsePiSessionText(s: ManagedSession, agentName: string, raw: st
         cancelled: m.cancelled === true,
         truncated: m.truncated === true,
         ...(m.fullOutputPath !== undefined ? { fullOutputPath: m.fullOutputPath } : {}),
+        // OmO keeps what a stopped command printed (core/agent-session.js `executeBash`), as the live card does.
+        ...(m.cancelled === true && typeof m.output === "string" && m.output !== "" ? { output: m.output } : {}),
       };
       const info: OCAssistantMessage = {
         id: msgId,
@@ -598,6 +600,27 @@ export function parsePiSessionText(s: ManagedSession, agentName: string, raw: st
       parts: [{ id: `prt_${messageID}_pending`, sessionID, messageID, type: "text", text }],
     });
     (s.inputs ??= new Map()).set(messageID, { text, delivery, accepted: true, delivered: false });
+  }
+  // Continuations OmO holds in its queue, not yet in the transcript; one the transcript holds was taken.
+  for (const [messageID, input] of Object.entries(s.tree.queuedInputs ?? {})) {
+    if (out.some((message) => message.info.id === messageID)) {
+      delete s.tree.queuedInputs?.[messageID];
+      continue;
+    }
+    const description = s.tree.promptDescriptions?.[messageID];
+    out.push({
+      info: {
+        id: messageID,
+        sessionID,
+        role: "user",
+        time: { created: input.created },
+        agent: agentName,
+        model: userMessageModel(currentModel, currentThinkingLevel),
+        synthetic: true,
+        ...(description !== undefined ? { description } : {}),
+      },
+      parts: [{ id: `prt_${messageID}_pending`, sessionID, messageID, type: "text", text: input.text }],
+    });
   }
   for (const message of out) {
     const metadata = s.tree.promptMetadata?.[message.info.id];

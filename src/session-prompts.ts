@@ -40,6 +40,7 @@ export class SessionPrompts {
     delivery: "steer" | "queue" = "steer",
     parts?: readonly OCPromptPart[],
     metadata?: Record<string, unknown>,
+    resume = false,
   ): Promise<void> {
     const pi = await this.preparePrompt(s, model);
     // The route accepts an empty prompt while quotes are pending, but a quote's admission can still fail after that:
@@ -56,14 +57,14 @@ export class SessionPrompts {
     const native = nativePromptInput(text, parts ?? []);
     // OpenChamber treats instruction writes as best effort, so a rejected delivery must not fail the prompt;
     // the entries stay undelivered and are offered again before the next prompt.
-    if (!noReply)
+    if (!noReply || resume)
       await this.deliverInstructions(s, pi).catch((error: unknown) =>
         console.error(`[instructions] delivery to ${s.info.id} failed:`, error),
       );
     const userMsg = this.publishPrompt(s, text, model, messageID, parts, metadata, noReply);
 
     if (noReply) {
-      await this.admitContext(s, pi, userMsg, native.message);
+      await this.admitContext(s, pi, userMsg, native.message, resume);
       return;
     }
 
@@ -110,7 +111,8 @@ export class SessionPrompts {
       id: typeof messageID === "string" && messageID !== "" ? messageID : id("msg"),
       sessionID: s.info.id,
       role: "user",
-      time: { created: Date.now() },
+      // A synthetic keeps the time its request was answered with, so a retry gets the same record.
+      time: { created: s.admittingSynthetics?.get(messageID ?? "")?.record.time.created ?? Date.now() },
       agent: getAgentName(),
       model: userMessageModel(s.model ?? model ?? { providerID: "unknown", modelID: "unknown" }, s.thinkingLevel),
       ...(context ? { synthetic: true } : {}),
@@ -177,32 +179,74 @@ export class SessionPrompts {
   /**
    * No-reply context (v2 synthetic, v1 noReply) joins the native conversation without a turn:
    * OmO appends it now when idle, or after the running turn, so the next prompt carries it.
+   * A v2 synthetic with `resume: true` (OpenChamber 2.9's continuation after a Run from a reply) also starts a turn
+   * (core/agent-session.js `sendCustomMessage` `triggerTurn`). Idle OmO runs a turn on it and answers when that turn
+   * ends; busy OmO steers it into the running turn and answers at once. Either way it is delivered when a turn takes
+   * it: the loop announces its input messages, ours with its `details`, and OmO stores it at that `message_end`
+   * (pi-agent-core agent-loop.js `runAgentLoop`). The queue is free for a steer or a Stop meanwhile.
    */
-  private async admitContext(s: ManagedSession, pi: PiRpcClient, userMsg: OCUserMessage, text: string): Promise<void> {
-    const res = await pi.command({
+  private async admitContext(
+    s: ManagedSession,
+    pi: PiRpcClient,
+    userMsg: OCUserMessage,
+    text: string,
+    resume: boolean,
+  ): Promise<void> {
+    let take = (): void => {};
+    const taken = new Promise<void>((resolve) => (take = resolve));
+    let delivered = false;
+    const onTurn = (event: Record<string, unknown>): void => {
+      if (event.type !== "message_end" || !isRecord(event.message) || event.message.role !== "custom") return;
+      if (isRecord(event.message.details) && event.message.details.messageID === userMsg.id) {
+        delivered = true;
+        take();
+      }
+    };
+    if (resume) pi.onEvent(onTurn);
+    const reply = pi.command({
       type: "send_custom_message",
       customType: CONTEXT_MESSAGE_TYPE,
       content: [{ type: "text", text }],
       display: true,
       details: { messageID: userMsg.id },
-      triggerTurn: false,
+      triggerTurn: resume,
     });
-    if (!res.success) {
+    let res: Awaited<typeof reply> | undefined;
+    try {
+      res = await (resume ? Promise.race([reply, taken.then(() => undefined)]) : reply);
+      if (res !== undefined && !res.success) throw new Error(res.error ?? "context admission rejected");
+    } catch (error) {
+      pi.off("event", onTurn);
       this.withdrawUserMessage(s, userMsg.id);
-      throw new Error(res.error ?? "context admission rejected");
+      throw error;
     }
-    // Bind the appended entry and persist the new leaf before announcing delivery, or a restart
-    // restores the old branch without the context.
-    await this.bindPromptState(s);
-    this.services.emit(s.info.directory, {
-      type: "session.inbox.enqueued",
-      properties: {
-        sessionID: s.info.id,
-        inboxID: userMsg.id,
-        item: { type: "synthetic", payload: { text, ...(userMsg.metadata ? { metadata: userMsg.metadata } : {}) } },
-      },
-    });
-    this.services.events.deliverInput(s, userMsg.id);
+    // Once a turn took it, that turn reports its own failures as events.
+    if (resume) reply.catch(() => undefined);
+    const enqueued = (): void =>
+      this.services.emit(s.info.directory, {
+        type: "session.inbox.enqueued",
+        properties: {
+          sessionID: s.info.id,
+          inboxID: userMsg.id,
+          item: { type: "synthetic", payload: { text, ...(userMsg.metadata ? { metadata: userMsg.metadata } : {}) } },
+        },
+      });
+    if (!resume || delivered) {
+      pi.off("event", onTurn);
+      // Bind the appended entry and persist the new leaf before announcing delivery, or a restart
+      // restores the old branch without the context.
+      await this.bindPromptState(s);
+      enqueued();
+      this.services.events.deliverInput(s, userMsg.id);
+      return;
+    }
+    // Steered into the running turn: OmO keeps it queued until a turn takes it, past that turn's end (pi-agent-core
+    // agent.js drains queued steers after `agent_end`), past a Stop, and past a restart of the agent or of antechamber,
+    // after which it rides the next turn. It stays enqueued until then, and a retry answers with it.
+    (s.tree.queuedInputs ??= {})[userMsg.id] = { text, created: userMsg.time.created };
+    this.services.persistMeta(s);
+    pi.off("event", onTurn);
+    enqueued();
   }
 
   private async dispatchPrompt(
@@ -297,6 +341,7 @@ export class SessionPrompts {
   private withdrawUserMessage(s: ManagedSession, messageID: string): void {
     if (s.tree.promptParts) delete s.tree.promptParts[messageID];
     if (s.tree.promptMetadata) delete s.tree.promptMetadata[messageID];
+    if (s.tree.promptDescriptions) delete s.tree.promptDescriptions[messageID];
     s.messages = s.messages?.filter((message) => message.info.id !== messageID);
     this.services.emit(s.info.directory, { type: "message.removed", properties: { sessionID: s.info.id, messageID } });
   }

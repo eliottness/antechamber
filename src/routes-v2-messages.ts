@@ -4,24 +4,55 @@ import { sessionRoute } from "./route-context.js";
 import { numberParam } from "./route-services.js";
 import type { ManagedSession } from "./sessions.js";
 import type { OCMessageWithParts } from "./types.js";
-import { subagentReportMessage, toV2Message, type V2Message } from "./v2.js";
+import { replyCommandNote } from "./session-commands.js";
+import { replyShellRecords, subagentReportMessage, toV2Message, type V2Message } from "./v2.js";
+
+/**
+ * Runs from a reply, by the shell message id their note reserved, each mapped to its bash card. They list as
+ * OpenCode 2.4's shell records (`replyShellRecords`): the card and its user turn are not listed. The card must run the
+ * note's command, the same test the shell route applies at dispatch (session-commands.ts `runShellCommand`).
+ */
+function replyRuns(history: readonly OCMessageWithParts[]): Map<string, OCMessageWithParts> {
+  const notes = new Map(
+    history.flatMap((message) => {
+      const note = message.info.role === "user" ? replyCommandNote(message.info.metadata) : undefined;
+      return note === undefined ? [] : [[note.shellMessageID, note.command] as const];
+    }),
+  );
+  const runs = new Map<string, OCMessageWithParts>();
+  for (const message of history) {
+    const id = message.info.id.slice(0, -1);
+    const part = message.parts[0];
+    if (message.info.role !== "assistant" || !message.info.id.endsWith("z") || notes.get(id) === undefined) continue;
+    if (part?.type === "tool" && part.state.input.command === notes.get(id)) runs.set(id, message);
+  }
+  return runs;
+}
 
 function messageTimeline(
   history: readonly OCMessageWithParts[],
   managed: ManagedSession,
   compaction: (id: string) => V2Message | undefined,
 ): V2Message[] {
+  const runs = replyRuns(history);
   const messagesWithTurns = history.flatMap<V2Message>((message) => {
     if (message.parts.some((part) => part.type === "compaction")) {
       const item = compaction(message.info.id);
       return item === undefined ? [] : [item];
     }
     if (message.info.role === "assistant" && message.info.summary === true) return [];
-    const item = toV2Message(message);
+    // A Run's card (`<id>z`) lists as its records and its user turn (`<id>u`) not at all.
+    const run = /[uz]$/.test(message.info.id) ? runs.get(message.info.id.slice(0, -1)) : undefined;
+    const items =
+      run === undefined
+        ? [toV2Message(message)]
+        : message === run
+          ? replyShellRecords(message, run.info.id.slice(0, -1))
+          : [];
     const boundary = managed.tree.idleBoundaries?.[message.info.id];
-    if (boundary === undefined) return [item];
+    if (boundary === undefined) return items;
     return [
-      item,
+      ...items,
       {
         id: `msg_idle_${message.info.id.replace(/^msg_/, "")}`,
         type: "idle" as const,
@@ -88,12 +119,23 @@ function inbox(managed: ManagedSession, messages: readonly OCMessageWithParts[])
 
 export const messageRoutes = [
   sessionRoute("GET", "/message/:messageId", ({ services, sessionId, res }, { messageId }) => {
-    const found = (services.sessions.messages(sessionId) ?? []).find((m) => m.info.id === messageId);
-    if (!found) {
+    const history = services.sessions.messages(sessionId) ?? [];
+    const runs = replyRuns(history);
+    // A Run answers by its records' ids: its own id and `<id>_done`. Its card and user turn are not listed.
+    const run = runs.get(messageId) ?? (messageId.endsWith("_done") ? runs.get(messageId.slice(0, -5)) : undefined);
+    const internal = /[uz]$/.test(messageId) && runs.has(messageId.slice(0, -1));
+    const found = internal ? undefined : history.find((m) => m.info.id === messageId);
+    const item =
+      found !== undefined
+        ? toV2Message(found)
+        : run === undefined
+          ? undefined
+          : replyShellRecords(run, run.info.id.slice(0, -1)).find((message) => message.id === messageId);
+    if (item === undefined) {
       json(res, 404, errorBody("MessageNotFoundError", `message not found: ${messageId}`));
       return;
     }
-    json(res, 200, { data: toV2Message(found) });
+    json(res, 200, { data: item });
   }),
   sessionRoute("GET", "/message", ({ services, managed, sessionId, res, url }) => {
     const history = services.sessions.messages(sessionId) ?? [];

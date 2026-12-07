@@ -35,6 +35,12 @@ export interface SessionTreeState {
   lastIdle?: number;
   /** When each compaction was admitted, keyed by its admitted message ID. */
   compactionAdmissions?: Record<string, number>;
+  /**
+   * Continuations OmO queued that no turn has taken yet, by message ID, with their text and receipt time. OmO stores
+   * queued input and delivers it after a restart of the agent or of antechamber (core/lifecycle-session-binding.js),
+   * before it is a transcript entry, so history restores these as pending rows until it holds them.
+   */
+  queuedInputs?: Record<string, { text: string; created: number }>;
 }
 
 export interface TreeEntry {

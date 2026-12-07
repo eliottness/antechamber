@@ -4,10 +4,21 @@ import { appendFileSync, existsSync, readFileSync, watch, writeFileSync } from "
 import { join } from "node:path";
 import { createInterface } from "node:readline";
 
-const sessionId = randomUUID();
-const sessionFile = join(process.cwd(), `fake-endpoints-${sessionId}.jsonl`);
+// A revived agent resumes the session file it is given (`--session`), as OmO does.
+const sessionArg = process.argv.indexOf("--session");
+const resumedFile =
+  sessionArg >= 0 && existsSync(process.argv[sessionArg + 1]) ? process.argv[sessionArg + 1] : undefined;
+const resumed =
+  resumedFile === undefined
+    ? []
+    : readFileSync(resumedFile, "utf8")
+        .split("\n")
+        .filter((line) => line !== "")
+        .map((line) => JSON.parse(line));
+const sessionId = resumed[0]?.id ?? randomUUID();
+const sessionFile = resumedFile ?? join(process.cwd(), `fake-endpoints-${sessionId}.jsonl`);
 const noSession = process.argv.includes("--no-session");
-let leaf;
+let leaf = resumed.at(-1)?.type === "session" ? undefined : resumed.at(-1)?.id;
 let rejectedInstructions = false;
 let selectedModel = { provider: "fake", id: "fake-model" };
 // Startup overrides initialize agent state without writing defaults (senpi dist/cli/args.js:93-104,
@@ -21,8 +32,31 @@ let hasPrompt = false;
 let pendingBash;
 let holdEntries = false;
 let pendingEntries;
+let failNextEntries = false;
+// A turn the test holds open (`fixture-turn-held`), and the triggered sends OmO steered into it. OmO stores queued
+// input and restores it after a restart, to ride the next turn (core/lifecycle-session-binding.js), so it is kept
+// beside the session file.
+let streaming = false;
+const steeredFile = `${sessionFile}.steered.json`;
+const steered = existsSync(steeredFile) ? JSON.parse(readFileSync(steeredFile, "utf8")) : [];
+const keepSteered = () => writeFileSync(steeredFile, JSON.stringify(steered));
+/** A turn takes the steered input: OmO stores each message and the loop announces it. */
+function takeSteered() {
+  if (steered.length === 0) return [];
+  const taken = steered.splice(0).map((message) => {
+    const entry = { ...message, id: randomUUID(), parentId: leaf, timestamp: timestamp++ };
+    leaf = entry.id;
+    entries.push(entry);
+    appendFileSync(sessionFile, `${JSON.stringify(entry)}\n`);
+    send({ type: "message_start", message: { ...entry, role: "custom" } });
+    send({ type: "message_end", message: { ...entry, role: "custom" } });
+    return entry;
+  });
+  keepSteered();
+  return taken;
+}
 let compactions = 0;
-const entries = [];
+const entries = resumed.slice(1);
 const generationLog = (event) => {
   if (noSession && process.env.FAKE_OMO_GENERATION_LOG)
     appendFileSync(process.env.FAKE_OMO_GENERATION_LOG, `${JSON.stringify({ event, pid: process.pid })}\n`);
@@ -30,6 +64,14 @@ const generationLog = (event) => {
 generationLog("spawn");
 process.on("exit", () => generationLog("exit"));
 // Subscribe before looking for the release; a file created before watch delivery is still a release (issue #95).
+// Replies held until the test sends the `echo RELEASE_HELD` bash control; the release is sticky, so a control that
+// arrives first releases a later hold at once. It goes over RPC because fs.watch can miss a file made right after it.
+const held = [];
+let heldReleased = false;
+function hold(action) {
+  if (heldReleased) action();
+  else held.push(action);
+}
 function released(action) {
   const path = join(process.cwd(), "release-generation");
   let done = false;
@@ -48,7 +90,7 @@ const catalogState = () => {
   return existsSync(file) ? JSON.parse(readFileSync(file, "utf8")) : {};
 };
 
-if (!noSession) {
+if (!noSession && resumedFile === undefined) {
   writeFileSync(
     sessionFile,
     `${JSON.stringify({
@@ -122,6 +164,11 @@ input.on("line", (line) => {
       reply(command, true, { models: catalogState().models ?? [] });
       return;
     case "get_entries":
+      if (failNextEntries) {
+        failNextEntries = false;
+        reply(command, false, undefined, "fixture fails this history read");
+        return;
+      }
       if (holdEntries && noSession) {
         // The release let the turn finish; hold this separate RPC until the test cancels the agent.
         generationLog("read");
@@ -166,6 +213,37 @@ input.on("line", (line) => {
           send({ type: "agent_end" });
         });
         generationLog("startup");
+        return;
+      }
+      // A turn held open until the test releases it; a triggered send meanwhile is steered into it, as OmO does
+      // (core/agent-session.js `sendCustomMessage`), and stays queued until a turn takes it.
+      if (text === "fixture-turn-held") {
+        streaming = true;
+        // The loop announces the prompt it runs (pi-agent-core agent-loop.js `runAgentLoop`).
+        const user = recordMessage("user", text, false, command.clientMessageId);
+        send({ type: "agent_start" });
+        send({ type: "message_start", message: user, clientMessageId: command.clientMessageId });
+        send({ type: "message_end", message: user, clientMessageId: command.clientMessageId });
+        reply(command, true, {});
+        hold(() => {
+          streaming = false;
+          send({ type: "agent_end" });
+          // The agent drains queued steers after the run's end, in a run of their own (pi-agent-core agent.js).
+          if (steered.length > 0) {
+            send({ type: "agent_start" });
+            for (const entry of takeSteered()) {
+              const assistant = recordMessage("assistant", `continued: ${entry.content?.[0]?.text ?? ""}`);
+              send({ type: "message_start", message: assistant });
+              send({
+                type: "message_update",
+                assistantMessageEvent: { type: "text_end", contentIndex: 0, content: assistant.content[0].text },
+              });
+              send({ type: "message_end", message: assistant });
+            }
+            send({ type: "agent_end" });
+          }
+          send({ type: "agent_idle" });
+        });
         return;
       }
       if (text === "fixture-generation-running" || text === "fixture-generation-read") {
@@ -229,13 +307,15 @@ input.on("line", (line) => {
         reply(command, true, {});
         return;
       }
+      send({ type: "agent_start" });
+      // Input OmO restored after a restart rides this turn.
+      takeSteered();
       // OmO stores the prompt's clientMessageId on its user message (observed in a real session file, 2026-11-19).
       recordMessage("user", text, text.startsWith("plain-content:"), command.clientMessageId);
       const assistant = recordMessage(
         "assistant",
         text === "fixture-generation-model" ? `${selectedModel.provider}/${selectedModel.id}` : `reply: ${text}`,
       );
-      send({ type: "agent_start" });
       send({ type: "message_start", message: assistant });
       send({
         type: "message_update",
@@ -287,6 +367,13 @@ input.on("line", (line) => {
       return;
     case "bash": {
       if (command.command === "fixture-reload-pending") holdEntries = true;
+      // A test control, not a command: it changes nothing in the conversation.
+      if (command.command === "echo RELEASE_HELD") {
+        heldReleased = true;
+        for (const action of held.splice(0)) action();
+        reply(command, true, { output: "", exitCode: 0, cancelled: false, truncated: false });
+        return;
+      }
       if (command.command === "echo RELEASE_ENTRIES") {
         holdEntries = false;
         if (pendingEntries !== undefined) {
@@ -294,8 +381,53 @@ input.on("line", (line) => {
           pendingEntries = undefined;
         }
       }
+      // An OmO `user_bash` extension may answer without an exit code (core/extensions/runner.js); JSONL drops it.
+      if (command.command === "fixture-unknown-exit") {
+        const entry = {
+          type: "message",
+          id: randomUUID(),
+          parentId: leaf,
+          timestamp: timestamp++,
+          message: {
+            role: "bashExecution",
+            command: command.command,
+            output: "done",
+            cancelled: false,
+            truncated: false,
+          },
+        };
+        leaf = entry.id;
+        entries.push(entry);
+        if (!noSession) appendFileSync(sessionFile, `${JSON.stringify(entry)}\n`);
+        reply(command, true, { output: "done", cancelled: false, truncated: false });
+        return;
+      }
       if (command.command === "fixture-cancelled") {
         reply(command, true, { output: "", cancelled: true, truncated: false });
+        return;
+      }
+      // Real OmO records a user shell as a bashExecution entry (agent-session.js executeBash), which history binds to
+      // the shell's card; `fixture-run <text>` prints <text> and exits 0.
+      // `fixture-run-refresh-fails <text>` runs like `fixture-run`, then fails the history read that follows.
+      if (command.command.startsWith("fixture-run-refresh-fails ")) failNextEntries = true;
+      if (command.command.startsWith("fixture-run ") || command.command.startsWith("fixture-run-refresh-fails ")) {
+        const result = {
+          output: command.command.slice(command.command.indexOf(" ") + 1),
+          exitCode: 0,
+          cancelled: false,
+          truncated: false,
+        };
+        const entry = {
+          type: "message",
+          id: randomUUID(),
+          parentId: leaf,
+          timestamp: timestamp++,
+          message: { role: "bashExecution", command: command.command, ...result },
+        };
+        leaf = entry.id;
+        entries.push(entry);
+        if (!noSession) appendFileSync(sessionFile, `${JSON.stringify(entry)}\n`);
+        reply(command, true, result);
         return;
       }
       // Real OmO streams user bash output as bash_execution_update frames, keyed by the request's executionId,
@@ -309,10 +441,15 @@ input.on("line", (line) => {
         send({ type: "bash_execution_update", id: "another-shell", delta: "NOT_THIS_SHELL\n" });
         send({ type: "bash_execution_update", id: command.executionId, delta: "Waiting for login...\n" });
       }
+      // Repetitive output larger than the adapter's live tail: three increments of 72 KiB.
+      if (command.command === "fixture-progress")
+        for (let chunk = 0; chunk < 3; chunk++)
+          send({ type: "bash_execution_update", id: command.executionId, delta: "progress\n".repeat(8192) });
       if (
         command.command === "sleep 600" ||
         command.command === "sleep 600 late" ||
-        command.command === "fixture-login"
+        command.command === "fixture-login" ||
+        command.command === "fixture-progress"
       ) {
         pendingBash = command;
         send({ type: "fixture_bash_pending" });
@@ -336,15 +473,37 @@ input.on("line", (line) => {
       send({ type: "fixture_abort_bash" });
       if (
         pendingBash !== undefined &&
-        (pendingBash.command === "sleep 600" || pendingBash.command === "fixture-login")
+        (pendingBash.command === "sleep 600" ||
+          pendingBash.command === "fixture-login" ||
+          pendingBash.command === "fixture-progress")
       ) {
         const bash = pendingBash;
         pendingBash = undefined;
-        reply(bash, true, { output: "", cancelled: true, truncated: false });
+        // OmO records a stopped command with what it printed (core/agent-session.js executeBash, bash-executor.js).
+        const output =
+          bash.command === "fixture-login" ? "Open https://login.example.test/device\nWaiting for login...\n" : "";
+        if (bash.command === "fixture-login") {
+          const entry = {
+            type: "message",
+            id: randomUUID(),
+            parentId: leaf,
+            timestamp: timestamp++,
+            message: { role: "bashExecution", command: bash.command, output, cancelled: true, truncated: false },
+          };
+          leaf = entry.id;
+          entries.push(entry);
+          if (!noSession) appendFileSync(sessionFile, `${JSON.stringify(entry)}\n`);
+        }
+        reply(bash, true, { output, cancelled: true, truncated: false });
       }
       reply(command, true, true);
       return;
     case "abort":
+      // OmO clears queued input only when asked (modes/rpc/effect-commands.js `clearQueue`).
+      if (command.clearQueue === true) {
+        steered.length = 0;
+        keepSteered();
+      }
       reply(command, true, true);
       return;
     case "set_model":
@@ -357,13 +516,43 @@ input.on("line", (line) => {
       reply(command, true, { provider: command.provider, id: command.modelId });
       return;
     case "send_custom_message": {
-      // Idle OmO with triggerTurn:false appends the message to the conversation without a turn.
-      if (command.triggerTurn !== false) {
+      // Idle OmO with triggerTurn:false appends the message to the conversation without a turn. With triggerTurn:true
+      // it appends it, runs the agent on it and answers when that turn ends (senpi 2026.11.23 core/agent-session.js
+      // `sendCustomMessage`: "Not streaming + triggerTurn: appends to state/session, starts new turn").
+      if (command.triggerTurn !== false && command.triggerTurn !== true) {
         reply(command, false, undefined, "fixture only admits context without a turn");
         return;
       }
-      if (command.content?.[0]?.text === "fixture-reject-context") {
+      const text = command.content?.[0]?.text ?? "";
+      if (text === "fixture-reject-context") {
         reply(command, false, undefined, "fixture rejects this context");
+        return;
+      }
+      // The same refusal, held until the test releases it.
+      if (text === "fixture-reject-context-held") {
+        hold(() => reply(command, false, undefined, "fixture rejects this context"));
+        return;
+      }
+      if (command.triggerTurn === true && streaming) {
+        steered.push({
+          type: "custom_message",
+          customType: command.customType,
+          content: command.content,
+          display: command.display,
+          details: command.details,
+        });
+        keepSteered();
+        reply(command, true, {});
+        return;
+      }
+      // An unrelated turn starts; once the test releases it, it ends and OmO refuses this send.
+      if (command.triggerTurn === true && text === "fixture-start-then-refuse") {
+        send({ type: "agent_start" });
+        hold(() => {
+          send({ type: "agent_end" });
+          send({ type: "agent_idle" });
+          reply(command, false, undefined, "fixture refuses this continuation");
+        });
         return;
       }
       if (
@@ -388,7 +577,29 @@ input.on("line", (line) => {
       leaf = entry.id;
       entries.push(entry);
       appendFileSync(sessionFile, `${JSON.stringify(entry)}\n`);
-      reply(command, true, {});
+      if (command.triggerTurn !== true) {
+        reply(command, true, {});
+        return;
+      }
+      const assistant = recordMessage("assistant", `continued: ${text}`);
+      // The loop announces its input messages first (pi-agent-core agent-loop.js runAgentLoop).
+      send({ type: "agent_start" });
+      send({ type: "message_start", message: { ...entry, role: "custom" } });
+      send({ type: "message_end", message: { ...entry, role: "custom" } });
+      const finishTurn = () => {
+        send({ type: "message_start", message: assistant });
+        send({
+          type: "message_update",
+          assistantMessageEvent: { type: "text_end", contentIndex: 0, content: assistant.content[0].text },
+        });
+        send({ type: "message_end", message: assistant });
+        send({ type: "agent_end" });
+        send({ type: "agent_idle" });
+        reply(command, true, {});
+      };
+      // A turn held open until the test releases it.
+      if (text === "fixture-held-continuation") hold(finishTurn);
+      else finishTurn();
       return;
     }
     default:

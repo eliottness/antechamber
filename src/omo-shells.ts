@@ -9,7 +9,9 @@
  * Sources, all already followed for idle eviction and the OmO Work section:
  * - terminal monitors (`terminal_monitor_state`, monitor-sessions.ts);
  * - background terminal sessions (the terminal manifest, work-status.ts `readBackgroundSessions`);
- * - detached eval cells (the codemode wake source, work-status.ts).
+ * - detached eval cells (the codemode wake source, work-status.ts);
+ * - the command of a Run from a reply while it runs (`ManagedSession.replyShell`, session-commands.ts), named after
+ *   the shell message OpenChamber minted for it (v2.ts `replyShellID`).
  *
  * Monitors and background sessions share OmO's `bash_N` numbering, which restarts with each agent
  * process, so their shell id carries the process start: `sh_t<start base36>_<bash_N>`. Eval cells are
@@ -36,7 +38,7 @@ const MAX_MONITOR_LINES = 200;
 const BACKGROUND_NOTICE =
   "OmO does not expose a background terminal session's output to antechamber; the agent reads it with bash_output.\n";
 
-type OmoShellKind = "monitor" | "background" | "eval";
+type OmoShellKind = "monitor" | "background" | "eval" | "user";
 
 export function terminalShellId(agentStartedAtMs: number, bashId: string): string {
   return `sh_t${Math.trunc(agentStartedAtMs).toString(36)}_${bashId}`;
@@ -245,9 +247,33 @@ export class OmoShells {
     return (this.live.get(id) ?? this.ended.get(id))?.info;
   }
 
-  /** Only eval cells can be stopped: OmO registers no RPC request to stop a monitor or a background session. */
+  /**
+   * Eval cells and a Run's command can be stopped (codemode, `abort_bash`): OmO registers no RPC request to stop a
+   * monitor or a background session.
+   */
   stoppable(id: string): boolean {
-    return this.live.get(id)?.kind === "eval";
+    const tracked = this.live.get(id);
+    if (tracked?.kind === "user") {
+      const s = this.sessions.get(tracked.info.metadata.sessionID);
+      return s?.replyShell?.id === id && s.replyShell.answered !== true && s.cancelShell !== undefined;
+    }
+    return tracked?.kind === "eval";
+  }
+
+  /** What a Run's command printed, as OmO streams it (`bash_execution_update` deltas). */
+  appendUser(id: string, text: string): void {
+    const tracked = this.live.get(id);
+    if (tracked?.kind === "user") tracked.output.append(text);
+  }
+
+  /** A Run's command ended (its `replyShell` is gone): keep what it printed and how it ended, then end its shell. */
+  finishUser(id: string, end: ShellEnd, output: string, at: number): OCShellInfo | undefined {
+    const tracked = this.live.get(id);
+    if (tracked === undefined) return this.ended.get(id)?.info;
+    // The streamed deltas already hold what it printed; a command that streamed nothing has only its result.
+    if (tracked.output.size === 0) tracked.output.append(output);
+    this.end(id, tracked, end, at);
+    return tracked.info;
   }
 
   async output(
@@ -266,6 +292,12 @@ export class OmoShells {
     const tracked = this.live.get(id);
     const s = tracked && this.sessions.get(tracked.info.metadata.sessionID);
     if (tracked === undefined || s === undefined) throw new WorkStatusError(404, `Unknown shell: ${id}`);
+    if (tracked.kind === "user") {
+      // The shell's own completion ends it, as a cancelled command (session-commands.ts `runShellCommand`); once
+      // OmO answered, the command is over and there is nothing left to stop.
+      if (this.stoppable(id)) s.cancelShell?.();
+      return;
+    }
     if (tracked.kind !== "eval")
       throw new WorkStatusError(400, "OmO cannot stop a monitor or a background terminal session over RPC");
     await this.work.stopEvalCell(s, tracked.source);
@@ -275,6 +307,9 @@ export class OmoShells {
 
   private desired(s: ManagedSession): Map<string, Desired> {
     const out = new Map<string, Desired>();
+    const run = s.replyShell;
+    if (run !== undefined)
+      out.set(run.id, { kind: "user", source: run.id, command: run.command, startedAtMs: run.startedAtMs });
     const epoch = s.pi?.startedAtMs;
     if (s.pi === undefined || epoch === undefined) return out;
     for (const view of this.monitors.list(s.info.id, 0, MAX_MONITOR_LINES)) {

@@ -277,6 +277,9 @@ export type OCEvent =
     }
   | { type: "shell.created"; properties: { info: OCShellInfo } }
   | { type: "shell.exited"; properties: { id: string; status: OCShellStatus; exit?: number } }
+  /** A Run from a reply's command block; `message` is its bash card, which v2 shows as OpenCode 2.4's shell records. */
+  | { type: "session.shell.started"; properties: { messageID: string; shell: OCShellInfo } }
+  | { type: "session.shell.ended"; properties: { messageID: string; shell: OCShellInfo; message: OCMessageWithParts } }
   | { type: "session.deleted"; properties: { info: OCSession } }
   | { type: "session.status"; properties: { sessionID: string; status: OCSessionStatus } }
   | { type: "session.idle"; properties: { sessionID: string } }

@@ -21,6 +21,16 @@ interface StreamingState {
   parts: Map<number, OCPart>;
 }
 
+/** The record `POST /synthetic` answers with (OpenCode 2.x `SessionInbox.Info` for a synthetic). */
+export interface SyntheticAdmission {
+  id: string;
+  sessionID: string;
+  time: { created: number };
+  type: "synthetic";
+  payload: { text: string };
+  description?: string;
+}
+
 export interface ManagedSession extends ThinkingState {
   info: OCSession;
   titleSource?: TitleSource;
@@ -82,6 +92,13 @@ export interface ManagedSession extends ThinkingState {
   heldCompactionEnd?: Record<string, unknown>;
   /** Cancels the adapter-owned user bash waiter and its OmO execution. */
   cancelShell?: (interrupted?: boolean) => void;
+  /** The reply's command while it runs, listed on `/api/shell` for the block's live output and Stop. */
+  replyShell?: { id: string; command: string; startedAtMs: number; answered?: boolean };
+  /** Synthetics being admitted, by id, with the record their request was answered with; OpenCode answers a repeated id
+   * with the existing admission. An admitted one is found in history instead. */
+  admittingSynthetics?: Map<string, { record: SyntheticAdmission; outcome?: Promise<unknown> }>;
+  /** Messages a history read put in the cache without announcing them; the next refresh announces them. */
+  unannounced?: Set<string>;
 
   /** Hooks wired by the approvals and child-task bridges. */
   hasPendingInteraction: () => boolean;
