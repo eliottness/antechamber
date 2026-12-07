@@ -85,7 +85,11 @@ export interface ManagedSession extends ThinkingState {
   /** Shell message ids that OpenChamber's notes reserved for a Run from a reply, until that shell starts. */
   replyShells?: Set<string>;
   /** The reply's command while it runs, listed on `/api/shell` for the block's live output and Stop. */
-  replyShell?: { id: string; command: string; startedAtMs: number; output: () => string };
+  replyShell?: { id: string; command: string; startedAtMs: number; answered?: boolean };
+  /** Synthetic ids admitted or being admitted; OpenCode answers a repeated id with the existing admission. */
+  syntheticIDs?: Set<string>;
+  /** Messages a history read put in the cache without announcing them; the next refresh announces them. */
+  unannounced?: Set<string>;
 
   /** Hooks wired by the approvals and child-task bridges. */
   hasPendingInteraction: () => boolean;

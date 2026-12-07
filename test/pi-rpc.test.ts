@@ -193,6 +193,23 @@ test("prompt admission resumes the ordinary deadline when active work settles", 
   await assert.rejects(pi.command({ type: "get_state" }), /not running/);
 });
 
+// OmO answers a send that starts a turn only when the turn ends (senpi core/agent-session.js `sendCustomMessage`).
+test("a send that starts a turn has no deadline while that turn runs", async (t) => {
+  const { pi, stdin, stdout } = transport(t);
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  let request: { id: string; type: string } | undefined;
+  stdin.once("data", (line) => {
+    request = JSON.parse(String(line));
+  });
+  const pending = pi.command({ type: "send_custom_message", customType: "context", content: [], triggerTurn: true });
+  stdout.write('{"type":"agent_start"}\n');
+  t.mock.timers.tick(COMPACT_RPC_TIMEOUT_MS + RPC_COMMAND_TIMEOUT_MS + 1);
+  stdout.write('{"type":"agent_end"}\n');
+  assert.ok(request);
+  stdout.write(`${JSON.stringify({ type: "response", id: request.id, command: request.type, success: true })}\n`);
+  assert.equal((await pending).success, true);
+});
+
 test("active work cannot extend prompt admission indefinitely", async (t) => {
   const { pi, stdout } = transport(t);
   t.mock.timers.enable({ apis: ["setTimeout"] });

@@ -252,15 +252,26 @@ export class OmoShells {
    * monitor or a background session.
    */
   stoppable(id: string): boolean {
-    const kind = this.live.get(id)?.kind;
-    return kind === "eval" || kind === "user";
+    const tracked = this.live.get(id);
+    if (tracked?.kind === "user") {
+      const s = this.sessions.get(tracked.info.metadata.sessionID);
+      return s?.replyShell?.id === id && s.replyShell.answered !== true && s.cancelShell !== undefined;
+    }
+    return tracked?.kind === "eval";
+  }
+
+  /** What a Run's command printed, as OmO streams it (`bash_execution_update` deltas). */
+  appendUser(id: string, text: string): void {
+    const tracked = this.live.get(id);
+    if (tracked?.kind === "user") tracked.output.append(text);
   }
 
   /** A Run's command ended (its `replyShell` is gone): keep what it printed and how it ended, then end its shell. */
   finishUser(id: string, end: ShellEnd, output: string, at: number): OCShellInfo | undefined {
     const tracked = this.live.get(id);
     if (tracked === undefined) return this.ended.get(id)?.info;
-    tracked.output.update(output);
+    // The streamed deltas already hold what it printed; a command that streamed nothing has only its result.
+    if (tracked.output.size === 0) tracked.output.append(output);
     this.end(id, tracked, end, at);
     return tracked.info;
   }
@@ -282,8 +293,9 @@ export class OmoShells {
     const s = tracked && this.sessions.get(tracked.info.metadata.sessionID);
     if (tracked === undefined || s === undefined) throw new WorkStatusError(404, `Unknown shell: ${id}`);
     if (tracked.kind === "user") {
-      // The shell's own completion ends it, as a cancelled command (session-commands.ts `runShellCommand`).
-      s.cancelShell?.();
+      // The shell's own completion ends it, as a cancelled command (session-commands.ts `runShellCommand`); once
+      // OmO answered, the command is over and there is nothing left to stop.
+      if (this.stoppable(id)) s.cancelShell?.();
       return;
     }
     if (tracked.kind !== "eval")
@@ -394,10 +406,6 @@ export class OmoShells {
     if (s === undefined) return;
     if (tracked.kind === "monitor") {
       this.appendLines(s.info.id, tracked);
-      return;
-    }
-    if (tracked.kind === "user") {
-      if (s.replyShell?.id === tracked.info.id) tracked.output.update(s.replyShell.output());
       return;
     }
     if (tracked.kind !== "eval") return;

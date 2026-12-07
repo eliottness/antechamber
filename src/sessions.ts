@@ -662,8 +662,9 @@ export class SessionManager {
     command: Omit<PiRpcCommand, "id">,
     signal?: AbortSignal,
     onDispatch?: () => void,
+    onResponse?: (response: PiRpcResponse<T>) => void,
   ): Promise<PiRpcResponse<T>> {
-    return this.rpc.sessionRpc<T>(sessionId, command, signal, onDispatch);
+    return this.rpc.sessionRpc<T>(sessionId, command, signal, onDispatch, onResponse);
   }
 
   /**

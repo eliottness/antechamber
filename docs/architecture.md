@@ -286,16 +286,31 @@ the agent never continued (ses_dafff41e5ffe32CcXpLc0elBcf, 2026-12-07).
 So a shell whose id a note reserved keeps its bash card internally, named
 `<id>u` / `<id>z` so a restart rebinds it under the client's id, but v2
 lists and announces it as those records instead of the user turn and the card.
-`/api/shell` lists it while it runs, and `DELETE` stops it with
-`abort_bash`. A resume synthetic is admitted with `send_custom_message`
-`triggerTurn: true`. OmO answers such a send only when its turn ends (senpi
-2026.11.23 `core/agent-session.js` `sendCustomMessage` awaits
-`_promptAgent`) and reads RPC lines concurrently (`modes/rpc/rpc-mode.js`), so
-the adapter admits it at the turn's `agent_start`, as the engine's own
-`continueFromLeaf` does, and gives the command a deadline only while the agent
-is idle. `continue_from_leaf` itself does not fit: it refuses any leaf but an
-assistant reply, and after a Run the leaf is the command's `bashExecution`
-entry. Typed `!` commands keep the bash card.
+Whether it is a Run is settled when the command is dispatched, from the
+history the list reads: the note's admission is queued ahead of the command,
+so a refused note, or a note admitted before an adapter restart, gives the same
+answer to the list and the live stream. An id another shell or card already
+holds stays an ordinary shell. `/api/shell` lists the command while it runs
+and `DELETE` stops it with `abort_bash`, until OmO answers: a Stop after
+that, during the history refresh, keeps the command's real outcome. A fork
+inherits a finished Run with its note, card and reply identities, since OmO
+keeps entry ids when it forks (`core/session-manager.js`
+`createBranchedSession`); a Run still owed its continuation stays the
+parent's.
+
+A resume synthetic is admitted with `send_custom_message` `triggerTurn:
+true`. OmO answers such a send only when its turn ends (senpi 2026.11.23
+`core/agent-session.js` `sendCustomMessage` awaits `_promptAgent`) and reads
+RPC lines concurrently (`modes/rpc/rpc-mode.js`). The turn that takes the
+message announces it with its `details` (pi-agent-core `agent-loop.js`
+`runAgentLoop`), so the adapter admits the continuation on that event, never
+on another turn's `agent_start`, and a refusal before it still fails the
+admission. The command gets a deadline only while the agent is idle.
+`continue_from_leaf` does not fit: it refuses any leaf but an assistant reply,
+and after a Run the leaf is the command's `bashExecution` entry. A repeated
+continuation id answers with the existing admission (OpenCode
+`core/session/inbox.ts` `reconcile`), so two clients cannot run it twice.
+Typed `!` commands keep the bash card.
 
 ### Event translation
 

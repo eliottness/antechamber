@@ -16,6 +16,7 @@ import {
   SessionTreeError,
   unrevertConversation,
 } from "./session-tree.js";
+import { inheritReplyRuns } from "./session-commands.js";
 import type { OCSession } from "./types.js";
 
 interface SessionTreeOperationsServices {
@@ -62,6 +63,7 @@ export class SessionTreeOperations {
         if (s.instructions !== undefined) child.instructions = structuredClone(s.instructions);
         const childTree = await getEntries(pi);
         child.tree.leafId = childTree.leafId;
+        inheritReplyRuns(s, child, childTree.entries);
         this.services.cache.ensureMessages(child);
         this.services.wirePi(child, pi);
         this.services.lifecycle.touch(child);

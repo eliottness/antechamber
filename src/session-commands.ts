@@ -1,9 +1,10 @@
 import { randomUUID } from "node:crypto";
-import { PiRpcClient, UpstreamProtocolError } from "./pi-rpc.js";
+import { PiRpcClient, type PiRpcResponse, UpstreamProtocolError } from "./pi-rpc.js";
 import { getAgentName } from "./agent-name.js";
-import { nativePromptInput, parsePromptParts } from "./prompt-parts.js";
+import { contextMessageID, nativePromptInput, parsePromptParts } from "./prompt-parts.js";
 import type { OCPromptPart } from "./types.js";
 import type { ManagedSession, SessionManager } from "./sessions.js";
+import type { TreeEntry } from "./session-tree.js";
 import type {
   OCAssistantMessage,
   OCEvent,
@@ -43,13 +44,67 @@ interface ShellCommandContext {
 /** Metadata key of the note OpenChamber 2.9 admits before a Run from a reply (lib/opencode/reply-command.ts). */
 const REPLY_COMMAND_KEY = "openchamberReplyCommand";
 
-/** The shell message id that a Run's note reserves, when the metadata is such a note. */
-export function replyCommandShell(metadata: Record<string, unknown> | undefined): string | undefined {
+/** Metadata key of OpenChamber 2.9's continuation after a Run (lib/opencode/reply-command.ts). */
+const REPLY_CONTINUATION_KEY = "openchamberReplyCommandContinuation";
+
+/** A Run's note: the reply it came from, its command, and the shell message id it reserves. */
+export function replyCommandNote(
+  metadata: Record<string, unknown> | undefined,
+): { replyMessageID: string; command: string; shellMessageID: string } | undefined {
   const note = metadata?.[REPLY_COMMAND_KEY];
   if (!isRecord(note)) return undefined;
   const { replyMessageID, command, shellMessageID, continuationID } = note;
-  const named = [replyMessageID, command, continuationID].every((field) => typeof field === "string" && field !== "");
-  return named && typeof shellMessageID === "string" && shellMessageID !== "" ? shellMessageID : undefined;
+  if (typeof replyMessageID !== "string" || replyMessageID === "") return undefined;
+  if (typeof command !== "string" || command === "" || typeof continuationID !== "string" || continuationID === "")
+    return undefined;
+  return typeof shellMessageID === "string" && shellMessageID !== ""
+    ? { replyMessageID, command, shellMessageID }
+    : undefined;
+}
+
+/** The Run a continuation note continues. */
+function continuedRun(metadata: Record<string, unknown> | undefined): string | undefined {
+  const note = metadata?.[REPLY_CONTINUATION_KEY];
+  return isRecord(note) && typeof note.shellMessageID === "string" ? note.shellMessageID : undefined;
+}
+
+/** Whether an admitted note on the session's history reserves this shell message id for this command. */
+function noteAdmitted(session: ManagedSession, messageID: string, command: string): boolean {
+  return (session.messages ?? []).some((message) => {
+    const note = message.info.role === "user" ? replyCommandNote(message.info.metadata) : undefined;
+    return note?.shellMessageID === messageID && note.command === command;
+  });
+}
+
+/**
+ * OmO keeps entry ids when it forks (core/session-manager.js `createBranchedSession`), so a Run the child inherits
+ * keeps its note's metadata, its card's binding and its reply's identity, which the block finds it by. A Run still
+ * owed its continuation stays the parent's: the child must not continue it as new work.
+ */
+export function inheritReplyRuns(parent: ManagedSession, child: ManagedSession, entries: readonly TreeEntry[]): void {
+  const byId = new Map(entries.map((entry) => [entry.id, entry]));
+  const notes = entries.flatMap((entry) => {
+    const id = contextMessageID(entry);
+    return id === undefined ? [] : [id];
+  });
+  const metadata = parent.tree.promptMetadata ?? {};
+  const continued = new Set(notes.flatMap((id) => continuedRun(metadata[id]) ?? []));
+  for (const id of notes) {
+    const note = replyCommandNote(metadata[id]);
+    if (note === undefined) continue;
+    const card = parent.tree.messageEntries[`${note.shellMessageID}z`];
+    const command = card === undefined ? undefined : byId.get(card)?.message;
+    if (command?.role !== "bashExecution" || command.command !== note.command) continue;
+    if (command.cancelled !== true && !continued.has(note.shellMessageID)) continue;
+    (child.tree.promptMetadata ??= {})[id] = structuredClone(metadata[id]!);
+    child.tree.messageEntries[`${note.shellMessageID}u`] = card!;
+    child.tree.messageEntries[`${note.shellMessageID}z`] = card!;
+    const reply = parent.tree.messageEntries[note.replyMessageID];
+    if (reply !== undefined && byId.has(reply)) child.tree.messageEntries[note.replyMessageID] = reply;
+    for (const other of notes)
+      if (continuedRun(metadata[other]) === note.shellMessageID)
+        child.tree.promptMetadata[other] = structuredClone(metadata[other]!);
+  }
 }
 
 interface ShareNoticeContext {
@@ -422,10 +477,10 @@ export async function compactSession(sessions: SessionManager, sessionId: string
  * (sync/reply-commands.ts `applyReplyCommandEvents`), and reads its live output and stops it through `/api/shell`
  * (components/chat/markdown/useReplyCommand.ts). The bash card stays in history for binding and the v1 projection.
  */
-function startReplyShell(context: ShellCommandContext, messageID: string, message: ShellMessage, output: () => string) {
+function startReplyShell(context: ShellCommandContext, messageID: string, message: ShellMessage): void {
   const { session, sessions, command } = context;
   const id = replyShellID(messageID);
-  session.replyShell = { id, command, startedAtMs: message.info.time.created, output };
+  session.replyShell = { id, command, startedAtMs: message.info.time.created };
   sessions.shells.sync(session);
   const shell = sessions.shells.get(id);
   if (shell !== undefined) shellEvent(context, { type: "session.shell.started", properties: { messageID, shell } });
@@ -445,9 +500,16 @@ function endReplyShell(context: ShellCommandContext, messageID: string, message:
 
 export async function runShellCommand(context: ShellCommandContext): Promise<ShellExecution> {
   const { session, sessions, command, messageID } = context;
-  const reply = messageID !== undefined && session.replyShells?.delete(messageID) === true ? messageID : undefined;
   sessions.messages(session.info.id);
-  const message = createShellMessage(session, command, reply);
+  // A Run from a reply: its note reserved the client's shell message id. The note's admission is queued ahead of
+  // this command, so whether it is a Run is settled at dispatch, from the history the list reads as well. An id that
+  // another shell or card already holds stays an ordinary shell.
+  const candidate =
+    messageID !== undefined &&
+    (session.replyShells?.delete(messageID) === true || noteAdmitted(session, messageID, command)) &&
+    sessions.shells.get(replyShellID(messageID)) === undefined &&
+    !session.messages?.some((item) => item.info.id === `${messageID}u` || item.info.id === `${messageID}z`);
+  const message = createShellMessage(session, command, candidate ? messageID : undefined);
   const user = shellUserMessage(message);
   const dispatch = (session.tree.shellDispatch ??= {});
   dispatch[message.info.id] = false;
@@ -467,7 +529,10 @@ export async function runShellCommand(context: ShellCommandContext): Promise<She
     liveOutput = appendLiveOutput(liveOutput, event.delta);
     part.state.metadata = { ...part.state.metadata, output: liveOutput };
     // A Run's block reads its output from `/api/shell` (OmoShells), so its card sends none.
-    if (reply !== undefined) return;
+    if (reply !== undefined) {
+      sessions.shells.appendUser(replyShellID(reply), event.delta);
+      return;
+    }
     flush ??= setTimeout(() => {
       flush = undefined;
       if (part.state.status === "running") shellEvent(context, { type: "message.part.updated", properties: { part } });
@@ -486,36 +551,37 @@ export async function runShellCommand(context: ShellCommandContext): Promise<She
   sessions.appendMessage(session.info.id, user);
   sessions.appendMessage(session.info.id, message);
   setShellStatus(context, "busy");
-  if (reply === undefined) {
+  let reply: string | undefined;
+  let announced = false;
+  const announce = (): void => {
+    if (announced) return;
+    announced = true;
+    reply = candidate && messageID !== undefined && noteAdmitted(session, messageID, command) ? messageID : undefined;
+    if (reply !== undefined) {
+      startReplyShell(context, reply, message);
+      return;
+    }
     shellEvent(context, { type: "message.updated", properties: { info: user.info } });
     shellEvent(context, { type: "message.part.updated", properties: { part: user.parts[0] } });
     // The `bash` card above is the shell's only card. No `session.shell.started`/`ended`: OpenChamber 2.5 draws
     // those as a second shell row, one that cannot show output while the command runs.
     emitShellMessage(context, message);
-  } else startReplyShell(context, reply, message, () => liveOutput);
-  const settle = (): void =>
-    reply === undefined ? emitShellMessage(context, message) : endReplyShell(context, reply, message);
-  try {
-    await sessions.update(session.info.id, {});
-    const response = await sessions.sessionRpc<unknown>(
-      session.info.id,
-      { type: "bash", command, executionId: message.parts[0].callID },
-      controller.signal,
-      () => {
-        dispatch[message.info.id] = true;
-        streaming = session.pi;
-        streaming?.onEvent(onOutput);
-        // Only actual dispatch admissions are durable; queued attempts stay in the live cache.
-        (session.tree.localShellTurns ??= []).push({ afterEntryId, messages: [user, message] });
-        // A native result can land beyond the last synchronized leaf.
-        if (!session.tree.revert) delete session.tree.leafId;
-        void sessions.update(session.info.id, {}).catch((error: unknown) => controller.abort(error));
-      },
-    );
-    if (controller.signal.aborted) throw controller.signal.reason;
+  };
+  if (!candidate) announce();
+  const settle = (): void => {
+    announce();
+    if (reply === undefined) emitShellMessage(context, message);
+    else endReplyShell(context, reply, message);
+  };
+  // What the command printed before an error ended it stays on its card.
+  const printed = (): { output: string } | undefined => (liveOutput === "" ? undefined : { output: liveOutput });
+  // OmO's answer, once it came. A Stop during the history refresh that follows still releases the waiter, but the
+  // card keeps the command's real outcome: a finished command is not a cancelled one.
+  let answer: PiRpcResponse<unknown> | undefined;
+  const finish = (response: PiRpcResponse<unknown>): ShellExecution => {
     if (!response.success) {
       const error = response.error ?? "OmO bash failed";
-      failShellMessage(message, command, error);
+      failShellMessage(message, command, error, printed());
       settle();
       return { kind: "error", message: error };
     }
@@ -531,7 +597,34 @@ export async function runShellCommand(context: ShellCommandContext): Promise<She
     }
     settle();
     return { kind: "completed", message };
+  };
+  try {
+    await sessions.update(session.info.id, {});
+    const response = await sessions.sessionRpc<unknown>(
+      session.info.id,
+      { type: "bash", command, executionId: message.parts[0].callID },
+      controller.signal,
+      () => {
+        announce();
+        dispatch[message.info.id] = true;
+        streaming = session.pi;
+        streaming?.onEvent(onOutput);
+        // Only actual dispatch admissions are durable; queued attempts stay in the live cache.
+        (session.tree.localShellTurns ??= []).push({ afterEntryId, messages: [user, message] });
+        // A native result can land beyond the last synchronized leaf.
+        if (!session.tree.revert) delete session.tree.leafId;
+        void sessions.update(session.info.id, {}).catch((error: unknown) => controller.abort(error));
+      },
+      (reply) => {
+        answer = reply;
+        // Nothing is left to stop: `/api/shell` no longer offers it (OmoShells `stoppable`).
+        if (session.replyShell !== undefined) session.replyShell.answered = true;
+      },
+    );
+    if (controller.signal.aborted) throw controller.signal.reason;
+    return finish(response);
   } catch (error) {
+    if (controller.signal.aborted && answer !== undefined) return finish(answer);
     if (controller.signal.aborted) {
       failShellMessage(message, command, interrupted ? "Interrupted by restart" : "Command cancelled", {
         ...streamed(),
@@ -540,7 +633,7 @@ export async function runShellCommand(context: ShellCommandContext): Promise<She
       settle();
       return { kind: "completed", message };
     }
-    failShellMessage(message, command, errorMessage(error));
+    failShellMessage(message, command, errorMessage(error), printed());
     settle();
     throw error;
   } finally {

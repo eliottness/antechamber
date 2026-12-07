@@ -361,6 +361,8 @@ export function parsePiSessionText(s: ManagedSession, agentName: string, raw: st
         cancelled: m.cancelled === true,
         truncated: m.truncated === true,
         ...(m.fullOutputPath !== undefined ? { fullOutputPath: m.fullOutputPath } : {}),
+        // OmO keeps what a stopped command printed (core/agent-session.js `executeBash`), as the live card does.
+        ...(m.cancelled === true && typeof m.output === "string" && m.output !== "" ? { output: m.output } : {}),
       };
       const info: OCAssistantMessage = {
         id: msgId,

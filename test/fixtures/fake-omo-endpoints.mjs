@@ -30,6 +30,14 @@ const generationLog = (event) => {
 generationLog("spawn");
 process.on("exit", () => generationLog("exit"));
 // Subscribe before looking for the release; a file created before watch delivery is still a release (issue #95).
+// Replies held until the test sends the `echo RELEASE_HELD` bash control; the release is sticky, so a control that
+// arrives first releases a later hold at once. It goes over RPC because fs.watch can miss a file made right after it.
+const held = [];
+let heldReleased = false;
+function hold(action) {
+  if (heldReleased) action();
+  else held.push(action);
+}
 function released(action) {
   const path = join(process.cwd(), "release-generation");
   let done = false;
@@ -287,6 +295,10 @@ input.on("line", (line) => {
       return;
     case "bash": {
       if (command.command === "fixture-reload-pending") holdEntries = true;
+      if (command.command === "echo RELEASE_HELD") {
+        heldReleased = true;
+        for (const action of held.splice(0)) action();
+      }
       if (command.command === "echo RELEASE_ENTRIES") {
         holdEntries = false;
         if (pendingEntries !== undefined) {
@@ -331,10 +343,15 @@ input.on("line", (line) => {
         send({ type: "bash_execution_update", id: "another-shell", delta: "NOT_THIS_SHELL\n" });
         send({ type: "bash_execution_update", id: command.executionId, delta: "Waiting for login...\n" });
       }
+      // Repetitive output larger than the adapter's live tail: three increments of 72 KiB.
+      if (command.command === "fixture-progress")
+        for (let chunk = 0; chunk < 3; chunk++)
+          send({ type: "bash_execution_update", id: command.executionId, delta: "progress\n".repeat(8192) });
       if (
         command.command === "sleep 600" ||
         command.command === "sleep 600 late" ||
-        command.command === "fixture-login"
+        command.command === "fixture-login" ||
+        command.command === "fixture-progress"
       ) {
         pendingBash = command;
         send({ type: "fixture_bash_pending" });
@@ -358,11 +375,28 @@ input.on("line", (line) => {
       send({ type: "fixture_abort_bash" });
       if (
         pendingBash !== undefined &&
-        (pendingBash.command === "sleep 600" || pendingBash.command === "fixture-login")
+        (pendingBash.command === "sleep 600" ||
+          pendingBash.command === "fixture-login" ||
+          pendingBash.command === "fixture-progress")
       ) {
         const bash = pendingBash;
         pendingBash = undefined;
-        reply(bash, true, { output: "", cancelled: true, truncated: false });
+        // OmO records a stopped command with what it printed (core/agent-session.js executeBash, bash-executor.js).
+        const output =
+          bash.command === "fixture-login" ? "Open https://login.example.test/device\nWaiting for login...\n" : "";
+        if (bash.command === "fixture-login") {
+          const entry = {
+            type: "message",
+            id: randomUUID(),
+            parentId: leaf,
+            timestamp: timestamp++,
+            message: { role: "bashExecution", command: bash.command, output, cancelled: true, truncated: false },
+          };
+          leaf = entry.id;
+          entries.push(entry);
+          if (!noSession) appendFileSync(sessionFile, `${JSON.stringify(entry)}\n`);
+        }
+        reply(bash, true, { output, cancelled: true, truncated: false });
       }
       reply(command, true, true);
       return;
@@ -386,8 +420,24 @@ input.on("line", (line) => {
         reply(command, false, undefined, "fixture only admits context without a turn");
         return;
       }
-      if (command.content?.[0]?.text === "fixture-reject-context") {
+      const text = command.content?.[0]?.text ?? "";
+      if (text === "fixture-reject-context") {
         reply(command, false, undefined, "fixture rejects this context");
+        return;
+      }
+      // The same refusal, held until the test releases it.
+      if (text === "fixture-reject-context-held") {
+        hold(() => reply(command, false, undefined, "fixture rejects this context"));
+        return;
+      }
+      // An unrelated turn starts; once the test releases it, it ends and OmO refuses this send.
+      if (command.triggerTurn === true && text === "fixture-start-then-refuse") {
+        send({ type: "agent_start" });
+        hold(() => {
+          send({ type: "agent_end" });
+          send({ type: "agent_idle" });
+          reply(command, false, undefined, "fixture refuses this continuation");
+        });
         return;
       }
       if (
@@ -412,9 +462,16 @@ input.on("line", (line) => {
       leaf = entry.id;
       entries.push(entry);
       appendFileSync(sessionFile, `${JSON.stringify(entry)}\n`);
-      if (command.triggerTurn === true) {
-        const assistant = recordMessage("assistant", `continued: ${command.content?.[0]?.text ?? ""}`);
-        send({ type: "agent_start" });
+      if (command.triggerTurn !== true) {
+        reply(command, true, {});
+        return;
+      }
+      const assistant = recordMessage("assistant", `continued: ${text}`);
+      // The loop announces its input messages first (pi-agent-core agent-loop.js runAgentLoop).
+      send({ type: "agent_start" });
+      send({ type: "message_start", message: { ...entry, role: "custom" } });
+      send({ type: "message_end", message: { ...entry, role: "custom" } });
+      const finishTurn = () => {
         send({ type: "message_start", message: assistant });
         send({
           type: "message_update",
@@ -423,8 +480,11 @@ input.on("line", (line) => {
         send({ type: "message_end", message: assistant });
         send({ type: "agent_end" });
         send({ type: "agent_idle" });
-      }
-      reply(command, true, {});
+        reply(command, true, {});
+      };
+      // A turn held open until the test releases it.
+      if (text === "fixture-held-continuation") hold(finishTurn);
+      else finishTurn();
       return;
     }
     default:

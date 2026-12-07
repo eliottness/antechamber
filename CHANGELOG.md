@@ -19,6 +19,8 @@ and this project uses [Semantic Versioning](https://semver.org/).
   runs and after it ends, its Stop button stops the command, and the agent continues from the output once it ends.
   Before, the block never saw its run: it kept offering Run, and the agent never continued. The command no longer
   also shows as a separate "The following tool was executed by the user" turn.
+- A Stop that arrives after a shell command already finished, while antechamber refreshes the history, no longer
+  marks the finished command as cancelled.
 
 ## [2.1.0] - 2026-12-03
 

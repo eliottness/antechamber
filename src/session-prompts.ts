@@ -180,8 +180,9 @@ export class SessionPrompts {
    * OmO appends it now when idle, or after the running turn, so the next prompt carries it.
    * A v2 synthetic with `resume: true` (OpenChamber 2.9's continuation after a Run from a reply) also starts a turn:
    * idle OmO appends it and runs the agent on it (core/agent-session.js `sendCustomMessage` `triggerTurn`). OmO
-   * answers that send only when the turn ends, so the turn's start admits it, as the engine's own
-   * `continueFromLeaf` does, and the queue is free for a steer or a Stop meanwhile.
+   * answers that send only when the turn ends, so the turn taking this very message admits it: its loop announces
+   * its input messages, ours with its `details` (pi-agent-core agent-loop.js `runAgentLoop`). The queue is free for a
+   * steer or a Stop meanwhile; a refusal or a transport error before that still fails the admission.
    */
   private async admitContext(
     s: ManagedSession,
@@ -193,7 +194,10 @@ export class SessionPrompts {
     let started = (): void => {};
     const turn = new Promise<void>((resolve) => (started = resolve));
     const onStart = (event: Record<string, unknown>): void => {
-      if (event.type === "agent_start") started();
+      if (event.type !== "message_start" && event.type !== "message_end") return;
+      const message = event.message;
+      if (isRecord(message) && message.role === "custom" && isRecord(message.details))
+        if (message.details.messageID === userMsg.id) started();
     };
     if (resume) pi.onEvent(onStart);
     const reply = pi.command({

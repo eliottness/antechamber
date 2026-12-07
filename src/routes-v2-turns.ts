@@ -6,7 +6,7 @@ import { nativePromptInput, parsePromptParts, v2PromptAttachments, v2PromptParts
 import { optionalBoolean, optionalRecord, optionalString, readDelivery } from "./request-body.js";
 import { sessionRoute, type SessionContext } from "./route-context.js";
 import { modelRefFromBody, promptAsync, runSessionShell, runSessionSlash } from "./route-services.js";
-import { announceSessionError, compactSession, replyCommandShell, unsupportedShare } from "./session-commands.js";
+import { announceSessionError, compactSession, replyCommandNote, unsupportedShare } from "./session-commands.js";
 
 /** OpenChamber's subagent stop note (subagent-run.ts `subagentCancellationNote`). */
 const SUBAGENT_CANCELLATION_KEY = "openchamberSubagentCancellation";
@@ -73,6 +73,13 @@ async function compact({ services, req, res, sessionId, managed }: SessionContex
   json(res, 200, { data: admission.item });
 }
 
+/** When the session already holds or is admitting a synthetic with this id: its creation time, or now while admitting. */
+function admittedSynthetic(services: SessionContext["services"], managed: SessionContext["managed"], id: string) {
+  const held = services.sessions.messages(managed.info.id)?.find((message) => message.info.id === id);
+  if (held !== undefined) return held.info.time.created;
+  return managed.syntheticIDs?.has(id) ? Date.now() : undefined;
+}
+
 async function synthetic({ services, req, res, sessionId, managed }: SessionContext) {
   const body = await services.body(req);
   if (typeof body.text !== "string" || body.text.trim() === "") {
@@ -105,13 +112,24 @@ async function synthetic({ services, req, res, sessionId, managed }: SessionCont
     json(res, 400, errorBody("UnsupportedError", "OmO cannot stop a subagent from OpenChamber"));
     return;
   }
-  const messageID = typeof body.id === "string" && body.id !== "" ? body.id : `msg_${randomUUID().replaceAll("-", "")}`;
+  const requested = typeof body.id === "string" && body.id !== "" ? body.id : undefined;
+  const messageID = requested ?? `msg_${randomUUID().replaceAll("-", "")}`;
   const text = body.text;
+  // OpenCode answers an id it already holds with that admission (core/session/inbox.ts `reconcile`): a second client
+  // continuing the same Run must not start a second turn.
+  const existing = requested === undefined ? undefined : admittedSynthetic(services, managed, requested);
+  if (existing !== undefined) {
+    json(res, 200, {
+      data: { id: requested, sessionID: sessionId, time: { created: existing }, type: "synthetic", payload: { text } },
+    });
+    return;
+  }
+  (managed.syntheticIDs ??= new Set()).add(messageID);
   if (body.description !== undefined && typeof body.description !== "string")
     throw new RequestBodyError(400, "description must be a string");
   if (body.description !== undefined) (managed.tree.promptDescriptions ??= {})[messageID] = body.description;
   // A Run's note comes before its shell request, which names the shell message id the note reserves.
-  const shell = replyCommandShell(metadata);
+  const shell = replyCommandNote(metadata)?.shellMessageID;
   if (shell !== undefined) (managed.replyShells ??= new Set()).add(shell);
   // A continuation is its own turn's input, not context waiting for the next prompt.
   if (!resume) (managed.pendingContext ??= new Set()).add(messageID);

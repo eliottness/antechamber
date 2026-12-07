@@ -308,8 +308,8 @@ export function replyShellEnd(message: OCMessageWithParts):
     return { status: "exited", ...exit, output: state.output, truncated, outcome: "completed", at: state.time.end };
   }
   const stopped = state.metadata?.cancelled === true || state.metadata?.interrupted === true;
-  if (!stopped) return { status: "exited", output: "", truncated, outcome: "error", at: state.time.end };
   const output = typeof state.metadata?.output === "string" ? state.metadata.output : "";
+  if (!stopped) return { status: "exited", output, truncated, outcome: "error", at: state.time.end };
   return { status: "killed", output, truncated, outcome: "cancelled", at: state.time.end };
 }
 
