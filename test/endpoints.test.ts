@@ -1277,6 +1277,50 @@ test("a Run keeps its command's outcome when the history read after it fails", {
   assert.equal(isRecord(done.data?.metadata) ? done.data.metadata.state : undefined, "completed");
 });
 
+// OmO also keeps the queued continuation across a restart of antechamber, which must not forget it either.
+test("a queued continuation survives an adapter restart and rides the next turn", { timeout: 30_000 }, async (t) => {
+  const { url, server, directory } = await startServer(t);
+  const sessionID = await createSession(url);
+  const stream = startEvents(url, "/api/event");
+  await stream.ready;
+  const busy = stream.waitFor(
+    "session.status",
+    (event) => isRecord(event.data?.status) && event.data.status.type === "busy",
+  );
+  assert.equal((await postJson(`${url}/api/session/${sessionID}/prompt`, { text: "fixture-turn-held" })).status, 200);
+  await busy;
+  const id = "msg_250479eec01a0D8K5Hs73crqFU";
+  const metadata = { openchamberReplyCommandContinuation: { shellMessageID: "msg_shell" } };
+  const continuation = { id, text: "restarted continuation", metadata, resume: true };
+  const enqueued = stream.waitFor("session.inbox.enqueued", (event) => event.data?.inboxID === id);
+  const first: unknown = await (await postJson(`${url}/api/session/${sessionID}/synthetic`, continuation)).json();
+  await enqueued;
+  stream.close();
+  await server.stop();
+  const restarted = new AdapterServer({ host: "127.0.0.1", port: 0, defaultDirectory: directory });
+  t.after(() => restarted.stop());
+  await restarted.start();
+  const after = startEvents(restarted.url, "/api/event");
+  t.after(after.close);
+  await after.ready;
+  // Still pending and linked to its Run; a retry answers with it rather than queue it again.
+  const kept = (await listMessages(restarted.url, sessionID)).find((message) => message.id === id);
+  assert.deepEqual([kept?.type, kept?.text, kept?.metadata], ["synthetic", "restarted continuation", metadata]);
+  const again: unknown = await (
+    await postJson(`${restarted.url}/api/session/${sessionID}/synthetic`, continuation)
+  ).json();
+  assert.ok(isRecord(first) && isRecord(again));
+  assert.deepEqual(again.data, first.data);
+  // The revived agent delivers it with the next turn, once.
+  const delivered = after.waitFor("session.inbox.delivered", (event) => event.data?.inboxID === id);
+  await sendPrompt(restarted.url, sessionID, "after the adapter restart");
+  await delivered;
+  assert.deepEqual(
+    after.history.filter((event) => event.data?.inboxID === id).map((event) => event.type),
+    ["session.inbox.delivered"],
+  );
+});
+
 // A Run's note is answered once OmO admitted it; a retry of it while it is being admitted gets that same answer.
 test("a Run note retried while OmO refuses it gets the same refusal", { timeout: 30_000 }, async (t) => {
   const { url, server } = await startServer(t);

@@ -23,10 +23,12 @@ let holdEntries = false;
 let pendingEntries;
 let failNextEntries = false;
 // A turn the test holds open (`fixture-turn-held`), and the triggered sends OmO steered into it. OmO stores queued
-// input and restores it after a restart, to ride the next turn (core/lifecycle-session-binding.js), so it is kept in
-// the session directory.
+// input and restores it after a restart, to ride the next turn (core/lifecycle-session-binding.js), so it is kept
+// beside the session file.
 let streaming = false;
-const steeredFile = join(process.cwd(), "fixture-steered.json");
+// Keyed by the session it belongs to: the file a revived agent resumes (`--session`), else this agent's own.
+const sessionArg = process.argv.indexOf("--session");
+const steeredFile = `${sessionArg >= 0 ? process.argv[sessionArg + 1] : sessionFile}.steered.json`;
 const steered = existsSync(steeredFile) ? JSON.parse(readFileSync(steeredFile, "utf8")) : [];
 const keepSteered = () => writeFileSync(steeredFile, JSON.stringify(steered));
 /** A turn takes the steered input: OmO stores each message and the loop announces it. */

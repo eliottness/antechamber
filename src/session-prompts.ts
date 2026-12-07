@@ -241,9 +241,10 @@ export class SessionPrompts {
       return;
     }
     // Steered into the running turn: OmO keeps it queued until a turn takes it, past that turn's end (pi-agent-core
-    // agent.js drains queued steers after `agent_end`), past a Stop, and past an agent restart, after which it rides
-    // the next turn. It stays enqueued until then, and a retry answers with it.
-    (s.queuedInputs ??= new Set()).add(userMsg.id);
+    // agent.js drains queued steers after `agent_end`), past a Stop, and past a restart of the agent or of antechamber,
+    // after which it rides the next turn. It stays enqueued until then, and a retry answers with it.
+    (s.tree.queuedInputs ??= {})[userMsg.id] = { text, created: userMsg.time.created };
+    this.services.persistMeta(s);
     pi.off("event", onTurn);
     enqueued();
   }

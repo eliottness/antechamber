@@ -366,7 +366,9 @@ export class PiEventTranslator {
   private deliverQueued(s: ManagedSession, message: unknown): void {
     if (!isRecord(message) || message.role !== "custom" || !isRecord(message.details)) return;
     const id = message.details.messageID;
-    if (typeof id === "string" && s.queuedInputs?.delete(id) === true) this.deliverInput(s, id);
+    if (typeof id !== "string" || s.tree.queuedInputs?.[id] === undefined) return;
+    delete s.tree.queuedInputs[id];
+    this.deliverInput(s, id);
   }
 
   private reconcileUser(s: ManagedSession, ev: Record<string, unknown>): boolean {

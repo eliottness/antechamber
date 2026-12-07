@@ -512,6 +512,14 @@ function sessionTreeState(value: unknown): value is SessionTreeState {
     return false;
   if (value.shellDispatch !== undefined && !booleanRecord(value.shellDispatch)) return false;
   const finite = (item: unknown) => typeof item === "number" && Number.isFinite(item);
+  if (
+    value.queuedInputs !== undefined &&
+    (!isRecord(value.queuedInputs) ||
+      !Object.values(value.queuedInputs).every(
+        (input) => isRecord(input) && typeof input.text === "string" && finite(input.created),
+      ))
+  )
+    return false;
   if (value.lastIdle !== undefined && !finite(value.lastIdle)) return false;
   if (
     value.compactionAdmissions !== undefined &&
