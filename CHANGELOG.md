@@ -7,6 +7,8 @@ and this project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [2.1.2] - 2026-12-07
+
 ### Fixed
 
 - Reverting to a message in a long session no longer fails with "Couldn't revert to that message"
