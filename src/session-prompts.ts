@@ -178,11 +178,11 @@ export class SessionPrompts {
   /**
    * No-reply context (v2 synthetic, v1 noReply) joins the native conversation without a turn:
    * OmO appends it now when idle, or after the running turn, so the next prompt carries it.
-   * A v2 synthetic with `resume: true` (OpenChamber 2.9's continuation after a Run from a reply) also starts a turn:
-   * idle OmO appends it and runs the agent on it (core/agent-session.js `sendCustomMessage` `triggerTurn`). OmO
-   * answers that send only when the turn ends, so the turn taking this very message admits it: its loop announces
-   * its input messages, ours with its `details` (pi-agent-core agent-loop.js `runAgentLoop`). The queue is free for a
-   * steer or a Stop meanwhile; a refusal or a transport error before that still fails the admission.
+   * A v2 synthetic with `resume: true` (OpenChamber 2.9's continuation after a Run from a reply) also starts a turn
+   * (core/agent-session.js `sendCustomMessage` `triggerTurn`). Idle OmO runs a turn on it and answers when that turn
+   * ends; busy OmO steers it into the running turn and answers at once. Either way it is delivered when a turn takes
+   * it: the loop announces its input messages, ours with its `details`, and OmO stores it at that `message_end`
+   * (pi-agent-core agent-loop.js `runAgentLoop`). The queue is free for a steer or a Stop meanwhile.
    */
   private async admitContext(
     s: ManagedSession,
@@ -191,15 +191,17 @@ export class SessionPrompts {
     text: string,
     resume: boolean,
   ): Promise<void> {
-    let started = (): void => {};
-    const turn = new Promise<void>((resolve) => (started = resolve));
-    const onStart = (event: Record<string, unknown>): void => {
-      if (event.type !== "message_start" && event.type !== "message_end") return;
-      const message = event.message;
-      if (isRecord(message) && message.role === "custom" && isRecord(message.details))
-        if (message.details.messageID === userMsg.id) started();
+    let take = (): void => {};
+    const taken = new Promise<void>((resolve) => (take = resolve));
+    let delivered = false;
+    const onTurn = (event: Record<string, unknown>): void => {
+      if (event.type !== "message_end" || !isRecord(event.message) || event.message.role !== "custom") return;
+      if (isRecord(event.message.details) && event.message.details.messageID === userMsg.id) {
+        delivered = true;
+        take();
+      }
     };
-    if (resume) pi.onEvent(onStart);
+    if (resume) pi.onEvent(onTurn);
     const reply = pi.command({
       type: "send_custom_message",
       customType: CONTEXT_MESSAGE_TYPE,
@@ -208,27 +210,50 @@ export class SessionPrompts {
       details: { messageID: userMsg.id },
       triggerTurn: resume,
     });
-    // After the start, the turn reports its own failures as events.
-    if (resume) reply.catch(() => undefined);
-    const res = await (resume ? Promise.race([reply, turn.then(() => undefined)]) : reply).finally(() =>
-      pi.off("event", onStart),
-    );
-    if (res !== undefined && !res.success) {
+    let res: Awaited<typeof reply> | undefined;
+    try {
+      res = await (resume ? Promise.race([reply, taken.then(() => undefined)]) : reply);
+      if (res !== undefined && !res.success) throw new Error(res.error ?? "context admission rejected");
+    } catch (error) {
+      pi.off("event", onTurn);
       this.withdrawUserMessage(s, userMsg.id);
-      throw new Error(res.error ?? "context admission rejected");
+      throw error;
     }
-    // Bind the appended entry and persist the new leaf before announcing delivery, or a restart
-    // restores the old branch without the context.
-    await this.bindPromptState(s);
-    this.services.emit(s.info.directory, {
-      type: "session.inbox.enqueued",
-      properties: {
-        sessionID: s.info.id,
-        inboxID: userMsg.id,
-        item: { type: "synthetic", payload: { text, ...(userMsg.metadata ? { metadata: userMsg.metadata } : {}) } },
-      },
-    });
-    this.services.events.deliverInput(s, userMsg.id);
+    // Once a turn took it, that turn reports its own failures as events.
+    if (resume) reply.catch(() => undefined);
+    const enqueued = (): void =>
+      this.services.emit(s.info.directory, {
+        type: "session.inbox.enqueued",
+        properties: {
+          sessionID: s.info.id,
+          inboxID: userMsg.id,
+          item: { type: "synthetic", payload: { text, ...(userMsg.metadata ? { metadata: userMsg.metadata } : {}) } },
+        },
+      });
+    if (!resume || delivered) {
+      pi.off("event", onTurn);
+      // Bind the appended entry and persist the new leaf before announcing delivery, or a restart
+      // restores the old branch without the context.
+      await this.bindPromptState(s);
+      enqueued();
+      this.services.events.deliverInput(s, userMsg.id);
+      return;
+    }
+    // Queued behind the running turn: delivered when that turn takes it, gone if it ends without it (a Stop clears
+    // OmO's queued input, pi-agent-core agent.js `abort`).
+    enqueued();
+    pi.off("event", onTurn);
+    const onQueued = (event: Record<string, unknown>): void => {
+      onTurn(event);
+      if (delivered) {
+        pi.off("event", onQueued);
+        this.services.events.deliverInput(s, userMsg.id);
+      } else if (event.type === "agent_end" && event.willRetry !== true) {
+        pi.off("event", onQueued);
+        this.withdrawUserMessage(s, userMsg.id);
+      }
+    };
+    pi.onEvent(onQueued);
   }
 
   private async dispatchPrompt(

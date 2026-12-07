@@ -68,11 +68,16 @@ function continuedRun(metadata: Record<string, unknown> | undefined): string | u
   return isRecord(note) && typeof note.shellMessageID === "string" ? note.shellMessageID : undefined;
 }
 
-/** Whether an admitted note on the session's history reserves this shell message id for this command. */
+/**
+ * Whether OmO admitted a note reserving this shell message id for this command: the note is in history and bound to
+ * its native entry. The note's route answers only once OmO admitted it, and OpenChamber waits for that answer before
+ * it runs the command (sync/reply-commands.ts `runReplyCommand`).
+ */
 function noteAdmitted(session: ManagedSession, messageID: string, command: string): boolean {
   return (session.messages ?? []).some((message) => {
     const note = message.info.role === "user" ? replyCommandNote(message.info.metadata) : undefined;
-    return note?.shellMessageID === messageID && note.command === command;
+    if (note?.shellMessageID !== messageID || note.command !== command) return false;
+    return session.tree.messageEntries[message.info.id] !== undefined;
   });
 }
 
@@ -83,27 +88,32 @@ function noteAdmitted(session: ManagedSession, messageID: string, command: strin
  */
 export function inheritReplyRuns(parent: ManagedSession, child: ManagedSession, entries: readonly TreeEntry[]): void {
   const byId = new Map(entries.map((entry) => [entry.id, entry]));
-  const notes = entries.flatMap((entry) => {
+  const kept = entries.flatMap((entry) => {
     const id = contextMessageID(entry);
-    return id === undefined ? [] : [id];
+    const metadata = id === undefined ? undefined : parent.tree.promptMetadata?.[id];
+    return id === undefined || metadata === undefined ? [] : [{ id, metadata }];
   });
-  const metadata = parent.tree.promptMetadata ?? {};
-  const continued = new Set(notes.flatMap((id) => continuedRun(metadata[id]) ?? []));
-  for (const id of notes) {
-    const note = replyCommandNote(metadata[id]);
-    if (note === undefined) continue;
-    const card = parent.tree.messageEntries[`${note.shellMessageID}z`];
+  // The continuation notes the child kept, by the Run they continue.
+  const continuations = new Map<string, Array<{ id: string; metadata: Record<string, unknown> }>>();
+  for (const item of kept) {
+    const run = continuedRun(item.metadata);
+    if (run !== undefined) continuations.set(run, [...(continuations.get(run) ?? []), item]);
+  }
+  for (const { id, metadata } of kept) {
+    const note = replyCommandNote(metadata);
+    const card = note === undefined ? undefined : parent.tree.messageEntries[`${note.shellMessageID}z`];
     const command = card === undefined ? undefined : byId.get(card)?.message;
-    if (command?.role !== "bashExecution" || command.command !== note.command) continue;
-    if (command.cancelled !== true && !continued.has(note.shellMessageID)) continue;
-    (child.tree.promptMetadata ??= {})[id] = structuredClone(metadata[id]!);
-    child.tree.messageEntries[`${note.shellMessageID}u`] = card!;
-    child.tree.messageEntries[`${note.shellMessageID}z`] = card!;
+    if (note === undefined || card === undefined || command?.role !== "bashExecution") continue;
+    if (command.command !== note.command) continue;
+    const continued = continuations.get(note.shellMessageID) ?? [];
+    if (command.cancelled !== true && continued.length === 0) continue;
+    const inherited = (child.tree.promptMetadata ??= {});
+    inherited[id] = structuredClone(metadata);
+    for (const continuation of continued) inherited[continuation.id] = structuredClone(continuation.metadata);
+    child.tree.messageEntries[`${note.shellMessageID}u`] = card;
+    child.tree.messageEntries[`${note.shellMessageID}z`] = card;
     const reply = parent.tree.messageEntries[note.replyMessageID];
     if (reply !== undefined && byId.has(reply)) child.tree.messageEntries[note.replyMessageID] = reply;
-    for (const other of notes)
-      if (continuedRun(metadata[other]) === note.shellMessageID)
-        child.tree.promptMetadata[other] = structuredClone(metadata[other]!);
   }
 }
 
@@ -501,15 +511,17 @@ function endReplyShell(context: ShellCommandContext, messageID: string, message:
 export async function runShellCommand(context: ShellCommandContext): Promise<ShellExecution> {
   const { session, sessions, command, messageID } = context;
   sessions.messages(session.info.id);
-  // A Run from a reply: its note reserved the client's shell message id. The note's admission is queued ahead of
-  // this command, so whether it is a Run is settled at dispatch, from the history the list reads as well. An id that
-  // another shell or card already holds stays an ordinary shell.
-  const candidate =
+  // A Run from a reply: an admitted note reserved the client's shell message id for this command. An id that another
+  // shell or card already holds stays an ordinary shell. The test and the Run's claim on `/api/shell` (startReplyShell)
+  // run before this function first yields, so two requests cannot both take one id.
+  const reply =
     messageID !== undefined &&
-    (session.replyShells?.delete(messageID) === true || noteAdmitted(session, messageID, command)) &&
+    noteAdmitted(session, messageID, command) &&
     sessions.shells.get(replyShellID(messageID)) === undefined &&
-    !session.messages?.some((item) => item.info.id === `${messageID}u` || item.info.id === `${messageID}z`);
-  const message = createShellMessage(session, command, candidate ? messageID : undefined);
+    !session.messages?.some((item) => item.info.id === `${messageID}u` || item.info.id === `${messageID}z`)
+      ? messageID
+      : undefined;
+  const message = createShellMessage(session, command, reply);
   const user = shellUserMessage(message);
   const dispatch = (session.tree.shellDispatch ??= {});
   dispatch[message.info.id] = false;
@@ -521,11 +533,14 @@ export async function runShellCommand(context: ShellCommandContext): Promise<She
   // output while the command waits, such as a login link.
   let streaming: PiRpcClient | undefined;
   let liveOutput = "";
+  // Whether `liveOutput` lost its head to the tail limit.
+  let clipped = false;
   let flush: NodeJS.Timeout | undefined;
   const onOutput = (event: Record<string, unknown>): void => {
     const [part] = message.parts;
     if (event.type !== "bash_execution_update" || event.id !== part.callID || typeof event.delta !== "string") return;
     if (part.state.status !== "running") return;
+    clipped ||= liveOutput.length + event.delta.length > LIVE_SHELL_OUTPUT_CHARS;
     liveOutput = appendLiveOutput(liveOutput, event.delta);
     part.state.metadata = { ...part.state.metadata, output: liveOutput };
     // A Run's block reads its output from `/api/shell` (OmoShells), so its card sends none.
@@ -539,7 +554,10 @@ export async function runShellCommand(context: ShellCommandContext): Promise<She
     }, LIVE_SHELL_OUTPUT_FLUSH_MS);
   };
   // A stopped card keeps what the command printed, such as a link the user still needs.
-  const streamed = (): { output?: string } => (liveOutput === "" ? {} : { output: liveOutput });
+  const streamed = (): { output?: string; truncated?: true } => ({
+    ...(liveOutput === "" ? {} : { output: liveOutput }),
+    ...(clipped ? { truncated: true } : {}),
+  });
   session.cancelShell = (byRestart = false) => {
     interrupted = byRestart;
     delete session.cancelShell;
@@ -551,30 +569,19 @@ export async function runShellCommand(context: ShellCommandContext): Promise<She
   sessions.appendMessage(session.info.id, user);
   sessions.appendMessage(session.info.id, message);
   setShellStatus(context, "busy");
-  let reply: string | undefined;
-  let announced = false;
-  const announce = (): void => {
-    if (announced) return;
-    announced = true;
-    reply = candidate && messageID !== undefined && noteAdmitted(session, messageID, command) ? messageID : undefined;
-    if (reply !== undefined) {
-      startReplyShell(context, reply, message);
-      return;
-    }
+  // A Run is on `/api/shell` from here, so the block's Stop works before OmO runs it: it then never runs.
+  if (reply !== undefined) startReplyShell(context, reply, message);
+  else {
     shellEvent(context, { type: "message.updated", properties: { info: user.info } });
     shellEvent(context, { type: "message.part.updated", properties: { part: user.parts[0] } });
     // The `bash` card above is the shell's only card. No `session.shell.started`/`ended`: OpenChamber 2.5 draws
     // those as a second shell row, one that cannot show output while the command runs.
     emitShellMessage(context, message);
-  };
-  if (!candidate) announce();
-  const settle = (): void => {
-    announce();
-    if (reply === undefined) emitShellMessage(context, message);
-    else endReplyShell(context, reply, message);
-  };
+  }
+  const settle = (): void =>
+    reply === undefined ? emitShellMessage(context, message) : endReplyShell(context, reply, message);
   // What the command printed before an error ended it stays on its card.
-  const printed = (): { output: string } | undefined => (liveOutput === "" ? undefined : { output: liveOutput });
+  const printed = (): { output?: string; truncated?: true } | undefined => (liveOutput === "" ? undefined : streamed());
   // OmO's answer, once it came. A Stop during the history refresh that follows still releases the waiter, but the
   // card keeps the command's real outcome: a finished command is not a cancelled one.
   let answer: PiRpcResponse<unknown> | undefined;
@@ -587,11 +594,10 @@ export async function runShellCommand(context: ShellCommandContext): Promise<She
     }
     const result = parseShellResult(response.data);
     if (result.cancelled) {
-      failShellMessage(message, command, "Command cancelled", {
-        ...streamed(),
-        cancelled: true,
-        exitCode: result.exitCode,
-      });
+      // OmO's own record of what the stopped command printed, when it kept one.
+      const kept =
+        result.output === "" ? streamed() : { output: result.output, ...(result.truncated ? { truncated: true } : {}) };
+      failShellMessage(message, command, "Command cancelled", { ...kept, cancelled: true, exitCode: result.exitCode });
     } else {
       completeShellMessage(message, command, result);
     }
@@ -605,7 +611,6 @@ export async function runShellCommand(context: ShellCommandContext): Promise<She
       { type: "bash", command, executionId: message.parts[0].callID },
       controller.signal,
       () => {
-        announce();
         dispatch[message.info.id] = true;
         streaming = session.pi;
         streaming?.onEvent(onOutput);
@@ -624,7 +629,11 @@ export async function runShellCommand(context: ShellCommandContext): Promise<She
     if (controller.signal.aborted) throw controller.signal.reason;
     return finish(response);
   } catch (error) {
-    if (controller.signal.aborted && answer !== undefined) return finish(answer);
+    if (answer !== undefined) {
+      // OmO's answer is the command's outcome; a later history refresh failure does not change it.
+      if (!controller.signal.aborted) console.error(`[shell] history refresh after bash failed:`, error);
+      return finish(answer);
+    }
     if (controller.signal.aborted) {
       failShellMessage(message, command, interrupted ? "Interrupted by restart" : "Command cancelled", {
         ...streamed(),

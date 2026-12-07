@@ -194,20 +194,52 @@ test("prompt admission resumes the ordinary deadline when active work settles", 
 });
 
 // OmO answers a send that starts a turn only when the turn ends (senpi core/agent-session.js `sendCustomMessage`).
-test("a send that starts a turn has no deadline while that turn runs", async (t) => {
+test("a send that starts a turn has no deadline once its turn took the message", async (t) => {
   const { pi, stdin, stdout } = transport(t);
   t.mock.timers.enable({ apis: ["setTimeout"] });
   let request: { id: string; type: string } | undefined;
   stdin.once("data", (line) => {
     request = JSON.parse(String(line));
   });
-  const pending = pi.command({ type: "send_custom_message", customType: "context", content: [], triggerTurn: true });
+  const details = { messageID: "msg_continue" };
+  const pending = pi.command({
+    type: "send_custom_message",
+    customType: "context",
+    content: [],
+    details,
+    triggerTurn: true,
+  });
   stdout.write('{"type":"agent_start"}\n');
+  // The loop announces the message it takes (pi-agent-core agent-loop.js `runAgentLoop`).
+  stdout.write(`${JSON.stringify({ type: "message_end", message: { role: "custom", details } })}\n`);
   t.mock.timers.tick(COMPACT_RPC_TIMEOUT_MS + RPC_COMMAND_TIMEOUT_MS + 1);
   stdout.write('{"type":"agent_end"}\n');
   assert.ok(request);
   stdout.write(`${JSON.stringify({ type: "response", id: request.id, command: request.type, success: true })}\n`);
   assert.equal((await pending).success, true);
+});
+
+test("active work cannot extend a triggered send's admission indefinitely", async (t) => {
+  const { pi, stdout } = transport(t);
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  t.mock.method(console, "error", () => {});
+  const details = { messageID: "msg_continue" };
+  const pending = pi.command({
+    type: "send_custom_message",
+    customType: "context",
+    content: [],
+    details,
+    triggerTurn: true,
+  });
+  const maximum = COMPACT_RPC_TIMEOUT_MS + RPC_COMMAND_TIMEOUT_MS;
+  const rejected = assert.rejects(pending, stoppedBy("send_custom_message", maximum));
+  stdout.write('{"type":"agent_start"}\n');
+  // Another turn's messages do not admit this send.
+  stdout.write(
+    `${JSON.stringify({ type: "message_end", message: { role: "custom", details: { messageID: "other" } } })}\n`,
+  );
+  t.mock.timers.tick(maximum);
+  await rejected;
 });
 
 test("active work cannot extend prompt admission indefinitely", async (t) => {

@@ -286,13 +286,17 @@ the agent never continued (ses_dafff41e5ffe32CcXpLc0elBcf, 2026-12-07).
 So a shell whose id a note reserved keeps its bash card internally, named
 `<id>u` / `<id>z` so a restart rebinds it under the client's id, but v2
 lists and announces it as those records instead of the user turn and the card.
-Whether it is a Run is settled when the command is dispatched, from the
-history the list reads: the note's admission is queued ahead of the command,
-so a refused note, or a note admitted before an adapter restart, gives the same
-answer to the list and the live stream. An id another shell or card already
-holds stays an ordinary shell. `/api/shell` lists the command while it runs
-and `DELETE` stops it with `abort_bash`, until OmO answers: a Stop after
-that, during the history refresh, keeps the command's real outcome. A fork
+The note's route answers only once OmO admitted the note, and OpenChamber
+waits for that answer before it sends the command, so the shell route decides
+at once, from history: the command is a Run when an admitted note (bound to
+its native entry, which also holds after an adapter restart) reserved its id
+for this command, and nobody else holds the id. That test and the Run's claim
+on `/api/shell` happen before the request first yields, so two sessions
+cannot take one id. A refused note fails its request, and a shell sent anyway
+is an ordinary one. `/api/shell` lists the command from the request on, and
+`DELETE` stops it: before OmO runs it, the command then never runs; while it
+runs, with `abort_bash`. Once OmO answered, Stop is refused, and OmO's
+answer stays the outcome even if the history refresh after it fails. A fork
 inherits a finished Run with its note, card and reply identities, since OmO
 keeps entry ids when it forks (`core/session-manager.js`
 `createBranchedSession`); a Run still owed its continuation stays the
@@ -302,10 +306,14 @@ A resume synthetic is admitted with `send_custom_message` `triggerTurn:
 true`. OmO answers such a send only when its turn ends (senpi 2026.11.23
 `core/agent-session.js` `sendCustomMessage` awaits `_promptAgent`) and reads
 RPC lines concurrently (`modes/rpc/rpc-mode.js`). The turn that takes the
-message announces it with its `details` (pi-agent-core `agent-loop.js`
-`runAgentLoop`), so the adapter admits the continuation on that event, never
-on another turn's `agent_start`, and a refusal before it still fails the
-admission. The command gets a deadline only while the agent is idle.
+message announces it with its `details` at `message_end`, when OmO also
+stores it (pi-agent-core `agent-loop.js` `runAgentLoop`), so the adapter
+delivers the continuation on that event, never on another turn's
+`agent_start`. Busy OmO steers the message into the running turn and answers
+at once: the adapter then reports it enqueued and delivers it when that turn
+reaches it, or withdraws it if the turn ends first (a Stop clears OmO's queued
+input). The send keeps the prompt admission cap until its turn takes the
+message, and a deadline only while the agent is idle.
 `continue_from_leaf` does not fit: it refuses any leaf but an assistant reply,
 and after a Run the leaf is the command's `bashExecution` entry. A repeated
 continuation id answers with the existing admission (OpenCode

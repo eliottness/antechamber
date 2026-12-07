@@ -18,6 +18,19 @@ interface SessionMessageCacheServices {
   readonly emit: EventSink;
 }
 
+/** What a client draws of a message: its text and each tool's state, not ids or times a re-parse may renumber. */
+function shown(message: OCMessageWithParts): string {
+  return JSON.stringify(
+    message.parts.map((part) =>
+      part.type === "tool"
+        ? [part.callID, part.state.status]
+        : part.type === "text" || part.type === "reasoning"
+          ? [part.type, part.text]
+          : [part.type],
+    ),
+  );
+}
+
 export class SessionMessageCache {
   constructor(private readonly services: SessionMessageCacheServices) {}
 
@@ -49,12 +62,16 @@ export class SessionMessageCache {
   refreshMessageCache(s: ManagedSession, replaceNative = false): OCMessageWithParts[] {
     const loaded = s.messages !== undefined;
     const previous = s.messages ?? [];
-    const known = new Set(previous.map((message) => message.info.id));
+    const known = new Map(previous.map((message) => [message.info.id, message]));
     const added = (messages: OCMessageWithParts[]): OCMessageWithParts[] => {
-      // Rows this refresh adds to a history clients already hold; a refresh that announces them clears this.
+      // Rows this refresh adds to a history clients already hold, or whose shown content it changed (another writer
+      // finished a cached tool); a refresh that announces them clears this.
       if (loaded)
-        for (const message of messages)
-          if (!known.has(message.info.id)) (s.unannounced ??= new Set()).add(message.info.id);
+        for (const message of messages) {
+          const before = known.get(message.info.id);
+          if (before === undefined || (before !== message && shown(before) !== shown(message)))
+            (s.unannounced ??= new Set()).add(message.info.id);
+        }
       return messages;
     };
     // Keep the live list during the re-parse: with a pending shell turn the parse binds entries to visible

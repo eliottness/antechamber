@@ -14,7 +14,6 @@ import {
   announceSessionError,
   parseShellCommand,
   parseSlashCommand,
-  replyCommandNote,
   runShellCommand,
   runSlashCommand,
 } from "./session-commands.js";
@@ -77,7 +76,10 @@ export function modelRefFromBody(model: unknown, variant?: unknown): ModelSelect
   return { providerID: model.providerID, modelID, ...(typeof level === "string" ? { variant: level } : {}) };
 }
 
-/** Both async APIs acknowledge admission; failures must reach SSE and history. */
+/**
+ * Both async APIs acknowledge admission; failures must reach SSE and history. The returned promise settles with the
+ * admission's failure, or undefined once admitted, for a caller that answers only after admission.
+ */
 export function promptAsync(
   services: RouteServices,
   session: ManagedSession,
@@ -89,25 +91,24 @@ export function promptAsync(
   parts?: readonly OCPromptPart[],
   metadata?: Record<string, unknown>,
   resume = false,
-): void {
-  void services.sessions
+): Promise<unknown> {
+  return services.sessions
     .prompt(session.info.id, text, model, noReply, messageID, delivery, parts, metadata, resume)
-    .catch((error: unknown) => {
-      // Context that never reached the agent cannot stand in for a prompt's text, reserve a Run, or answer a retry.
-      if (noReply && messageID !== undefined) {
-        session.pendingContext?.delete(messageID);
-        session.syntheticIDs?.delete(messageID);
-        const shell = replyCommandNote(metadata)?.shellMessageID;
-        if (shell !== undefined) session.replyShells?.delete(shell);
-      }
-      // The agent stopped: the session's exit handler already shows why, once.
-      if (error instanceof PiStoppedError) return;
-      announceSessionError(
-        { sessions: services.sessions, session, emit: services.broadcast },
-        error instanceof Error ? error.name : "UnknownError",
-        errorMessage(error),
-      );
-    });
+    .then(
+      () => undefined,
+      (error: unknown) => {
+        // Context that never reached the agent cannot stand in for a prompt's text.
+        if (noReply && messageID !== undefined) session.pendingContext?.delete(messageID);
+        // The agent stopped: the session's exit handler already shows why, once.
+        if (!(error instanceof PiStoppedError))
+          announceSessionError(
+            { sessions: services.sessions, session, emit: services.broadcast },
+            error instanceof Error ? error.name : "UnknownError",
+            errorMessage(error),
+          );
+        return error;
+      },
+    );
 }
 
 type ShellRouteResult =
@@ -124,12 +125,8 @@ export async function runSessionShell(
 ): Promise<ShellRouteResult> {
   const command = parseShellCommand(body);
   if (command === undefined) return { kind: "input" };
+  if (session.status.type !== "idle") return { kind: "busy" };
   const messageID = isRecord(body) && typeof body.id === "string" && body.id !== "" ? body.id : undefined;
-  if (session.status.type !== "idle") {
-    // The refused shell will not consume its note's reservation.
-    if (messageID !== undefined) session.replyShells?.delete(messageID);
-    return { kind: "busy" };
-  }
   const result = await runShellCommand({
     sessions: services.sessions,
     session,

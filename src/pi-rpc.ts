@@ -17,7 +17,7 @@ import { constants as osConstants } from "node:os";
 import { systemClock, type LifecycleClock } from "./lifecycle.js";
 import { agentBinary, envSetting } from "./config.js";
 import { createProcessTable, type ProcessTable } from "./proc-table.js";
-import { errorMessage } from "./guards.js";
+import { errorMessage, isRecord } from "./guards.js";
 
 export type { ProcessTable } from "./proc-table.js";
 
@@ -147,6 +147,7 @@ interface PendingRequest {
   reject: (e: Error) => void;
   onWorkState?: () => void;
   onAbortBash?: () => void;
+  onEvent?: (msg: Record<string, unknown>) => void;
 }
 
 export class PiRpcClient extends EventEmitter {
@@ -385,6 +386,7 @@ export class PiRpcClient extends EventEmitter {
       return;
     }
 
+    for (const request of this.pending.values()) request.onEvent?.(msg);
     const wasWorking = this.agentActive || this.compacting;
     switch (msg.type) {
       case "agent_start":
@@ -459,7 +461,8 @@ export class PiRpcClient extends EventEmitter {
     const expectedCommand = String(cmd.type);
     const deadlineMs = timeoutMs ?? RPC_COMMAND_TIMEOUT_MS;
     // OmO answers a send that starts a turn only when that turn ends (senpi 2026.11.23 core/agent-session.js
-    // `sendCustomMessage` awaits `_promptAgent`), so like a prompt it has a deadline only while the agent is idle.
+    // `sendCustomMessage` awaits `_promptAgent`), so like a prompt it has a deadline only while the agent is idle, and
+    // the admission cap only until the turn takes its message: the turn then runs as long as it needs.
     const startsTurn = expectedCommand === "send_custom_message" && cmd.triggerTurn === true;
     const waitsForWork = (expectedCommand === "prompt" || startsTurn) && timeoutMs === undefined;
     // A user `bash` answers when its command exits: OmO awaits `executeBash` with no time limit (senpi
@@ -493,8 +496,15 @@ export class PiRpcClient extends EventEmitter {
           timer = setTimeout(() => expire(deadlineMs), deadlineMs);
       };
       if (!waitsForShell) armDeadline();
-      if (waitsForWork && !startsTurn)
+      if (waitsForWork)
         admissionTimer = setTimeout(() => expire(PROMPT_ADMISSION_TIMEOUT_MS), PROMPT_ADMISSION_TIMEOUT_MS);
+      // The turn announces the message it takes with its `details` (pi-agent-core agent-loop.js `runAgentLoop`).
+      const takes = (msg: Record<string, unknown>): void => {
+        const message = msg.message;
+        if (msg.type !== "message_end" || !isRecord(message) || message.role !== "custom") return;
+        if (isRecord(message.details) && isRecord(cmd.details) && message.details.messageID === cmd.details.messageID)
+          clearTimeout(admissionTimer);
+      };
       this.pending.set(id, {
         command: expectedCommand,
         resolve: (r) => {
@@ -505,6 +515,7 @@ export class PiRpcClient extends EventEmitter {
         reject: rejectCommand,
         ...(waitsForWork ? { onWorkState: armDeadline } : {}),
         ...(waitsForShell ? { onAbortBash: () => timer === undefined && armDeadline() } : {}),
+        ...(startsTurn ? { onEvent: takes } : {}),
       });
       signal?.addEventListener("abort", onAbort, { once: true });
       this.write({ ...cmd, id });

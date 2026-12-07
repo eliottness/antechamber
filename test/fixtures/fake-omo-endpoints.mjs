@@ -21,6 +21,10 @@ let hasPrompt = false;
 let pendingBash;
 let holdEntries = false;
 let pendingEntries;
+let failNextEntries = false;
+// A turn the test holds open (`fixture-turn-held`), and the triggered sends OmO steered into it.
+let streaming = false;
+const steered = [];
 let compactions = 0;
 const entries = [];
 const generationLog = (event) => {
@@ -130,6 +134,11 @@ input.on("line", (line) => {
       reply(command, true, { models: catalogState().models ?? [] });
       return;
     case "get_entries":
+      if (failNextEntries) {
+        failNextEntries = false;
+        reply(command, false, undefined, "fixture fails this history read");
+        return;
+      }
       if (holdEntries && noSession) {
         // The release let the turn finish; hold this separate RPC until the test cancels the agent.
         generationLog("read");
@@ -174,6 +183,34 @@ input.on("line", (line) => {
           send({ type: "agent_end" });
         });
         generationLog("startup");
+        return;
+      }
+      // A turn held open until the test releases it; a triggered send meanwhile is steered into it, as OmO does
+      // (core/agent-session.js `sendCustomMessage`), and a Stop drops what it has not taken yet.
+      if (text === "fixture-turn-held") {
+        streaming = true;
+        send({ type: "agent_start" });
+        reply(command, true, {});
+        hold(() => {
+          for (const message of steered.splice(0)) {
+            const entry = { ...message, id: randomUUID(), parentId: leaf, timestamp: timestamp++ };
+            leaf = entry.id;
+            entries.push(entry);
+            appendFileSync(sessionFile, `${JSON.stringify(entry)}\n`);
+            send({ type: "message_start", message: { ...entry, role: "custom" } });
+            send({ type: "message_end", message: { ...entry, role: "custom" } });
+            const assistant = recordMessage("assistant", `continued: ${entry.content?.[0]?.text ?? ""}`);
+            send({ type: "message_start", message: assistant });
+            send({
+              type: "message_update",
+              assistantMessageEvent: { type: "text_end", contentIndex: 0, content: assistant.content[0].text },
+            });
+            send({ type: "message_end", message: assistant });
+          }
+          streaming = false;
+          send({ type: "agent_end" });
+          send({ type: "agent_idle" });
+        });
         return;
       }
       if (text === "fixture-generation-running" || text === "fixture-generation-read") {
@@ -295,9 +332,12 @@ input.on("line", (line) => {
       return;
     case "bash": {
       if (command.command === "fixture-reload-pending") holdEntries = true;
+      // A test control, not a command: it changes nothing in the conversation.
       if (command.command === "echo RELEASE_HELD") {
         heldReleased = true;
         for (const action of held.splice(0)) action();
+        reply(command, true, { output: "", exitCode: 0, cancelled: false, truncated: false });
+        return;
       }
       if (command.command === "echo RELEASE_ENTRIES") {
         holdEntries = false;
@@ -312,9 +352,11 @@ input.on("line", (line) => {
       }
       // Real OmO records a user shell as a bashExecution entry (agent-session.js executeBash), which history binds to
       // the shell's card; `fixture-run <text>` prints <text> and exits 0.
-      if (command.command.startsWith("fixture-run ")) {
+      // `fixture-run-refresh-fails <text>` runs like `fixture-run`, then fails the history read that follows.
+      if (command.command.startsWith("fixture-run-refresh-fails ")) failNextEntries = true;
+      if (command.command.startsWith("fixture-run ") || command.command.startsWith("fixture-run-refresh-fails ")) {
         const result = {
-          output: command.command.slice("fixture-run ".length),
+          output: command.command.slice(command.command.indexOf(" ") + 1),
           exitCode: 0,
           cancelled: false,
           truncated: false,
@@ -401,6 +443,7 @@ input.on("line", (line) => {
       reply(command, true, true);
       return;
     case "abort":
+      steered.length = 0;
       reply(command, true, true);
       return;
     case "set_model":
@@ -428,6 +471,17 @@ input.on("line", (line) => {
       // The same refusal, held until the test releases it.
       if (text === "fixture-reject-context-held") {
         hold(() => reply(command, false, undefined, "fixture rejects this context"));
+        return;
+      }
+      if (command.triggerTurn === true && streaming) {
+        steered.push({
+          type: "custom_message",
+          customType: command.customType,
+          content: command.content,
+          display: command.display,
+          details: command.details,
+        });
+        reply(command, true, {});
         return;
       }
       // An unrelated turn starts; once the test releases it, it ends and OmO refuses this send.

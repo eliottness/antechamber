@@ -41,7 +41,8 @@ function messageTimeline(
       return item === undefined ? [] : [item];
     }
     if (message.info.role === "assistant" && message.info.summary === true) return [];
-    const run = runs.get(message.info.id.slice(0, -1));
+    // A Run's card (`<id>z`) lists as its records and its user turn (`<id>u`) not at all.
+    const run = /[uz]$/.test(message.info.id) ? runs.get(message.info.id.slice(0, -1)) : undefined;
     const items =
       run === undefined
         ? [toV2Message(message)]
@@ -120,9 +121,10 @@ export const messageRoutes = [
   sessionRoute("GET", "/message/:messageId", ({ services, sessionId, res }, { messageId }) => {
     const history = services.sessions.messages(sessionId) ?? [];
     const runs = replyRuns(history);
-    const run = runs.get(messageId.replace(/_done$/, ""));
-    // A Run is listed as its records, not as its card and user turn.
-    const found = runs.has(messageId.slice(0, -1)) ? undefined : history.find((m) => m.info.id === messageId);
+    // A Run answers by its records' ids: its own id and `<id>_done`. Its card and user turn are not listed.
+    const run = runs.get(messageId) ?? (messageId.endsWith("_done") ? runs.get(messageId.slice(0, -5)) : undefined);
+    const internal = /[uz]$/.test(messageId) && runs.has(messageId.slice(0, -1));
+    const found = internal ? undefined : history.find((m) => m.info.id === messageId);
     const item =
       found !== undefined
         ? toV2Message(found)

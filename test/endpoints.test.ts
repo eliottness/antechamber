@@ -527,6 +527,12 @@ test("a Run from a reply is OpenCode 2.4's shell records and continues the agent
     listed.filter((message) => message.id === `${messageID}u` || message.id === `${messageID}z`),
     [],
   );
+  // One by one, the Run answers by its records' ids; its internal card and user turn are not messages.
+  const one = async (id: string) => (await fetch(`${url}/api/session/${sessionID}/message/${id}`)).status;
+  assert.deepEqual(
+    await Promise.all([messageID, `${messageID}_done`, `${messageID}u`, `${messageID}z`].map(one)),
+    [200, 200, 404, 404],
+  );
 
   // OpenChamber continues once the notification is in (sync/reply-commands.ts `continueFromReplyCommand`).
   const continued = stream.waitFor("session.text.ended", (event) => String(event.data?.text).startsWith("continued:"));
@@ -630,6 +636,15 @@ function releaseHeld(server: AdapterServer, sessionID: string) {
   const pi = server["sessions"].get(sessionID)?.pi;
   assert.ok(pi);
   return pi.command({ type: "bash", command: "echo RELEASE_HELD" });
+}
+
+/** Holds the session's conversation queue: a note whose admission the fixture holds until `releaseHeld`. */
+async function holdQueue(url: string, sessionID: string) {
+  const held = await postJson(`${url}/api/session/${sessionID}/synthetic`, {
+    text: "fixture-reject-context-held",
+    resume: false,
+  });
+  assert.equal(held.status, 200);
 }
 
 /** A Run already running `fixture-login` or `fixture-progress`, with the fixture reporting it pending. */
@@ -788,26 +803,23 @@ test("a Stop after a Run's command finished keeps its outcome", { timeout: 30_00
   assert.equal(isRecord(done.data?.metadata) ? done.data.metadata.state : undefined, "completed");
 });
 
-test("a refused Run note leaves its shell an ordinary command", { timeout: 30_000 }, async (t) => {
-  const { url, server } = await startServer(t);
+// OpenChamber runs the command only after its note succeeded (sync/reply-commands.ts `runReplyCommand`), so the note
+// answers once OmO admitted it.
+test("a refused Run note fails, and a shell sent anyway is an ordinary command", { timeout: 30_000 }, async (t) => {
+  const { url } = await startServer(t);
   const sessionID = await createSession(url);
   const stream = startEvents(url, "/api/event");
   t.after(stream.close);
   await stream.ready;
   const messageID = "msg_250479eec0080D8K5Hs73crqFU";
-  // The refusal is held so the shell starts while the note's reservation still stands.
-  const refused = { ...replyCommandNote("fixture-run plain", messageID), text: "fixture-reject-context-held" };
-  assert.equal((await postJson(`${url}/api/session/${sessionID}/synthetic`, refused)).status, 200);
+  const refused = { ...replyCommandNote("fixture-run plain", messageID), text: "fixture-reject-context" };
+  assert.equal((await postJson(`${url}/api/session/${sessionID}/synthetic`, refused)).status, 500);
   const card = stream.waitFor("session.tool.success", (event) => JSON.stringify(event.data?.content).includes("plain"));
-  const busy = stream.waitFor(
-    "session.status",
-    (event) => isRecord(event.data?.status) && event.data.status.type === "busy",
-  );
-  const shell = postJson(`${url}/api/session/${sessionID}/shell`, { id: messageID, command: "fixture-run plain" });
-  await busy;
-  // The fixture control is not queued behind the conversation it releases.
-  assert.equal((await releaseHeld(server, sessionID)).success, true);
-  assert.equal((await shell).status, 204);
+  const shell = await postJson(`${url}/api/session/${sessionID}/shell`, {
+    id: messageID,
+    command: "fixture-run plain",
+  });
+  assert.equal(shell.status, 204);
   await card;
   assert.deepEqual(
     stream.history.filter((event) => event.type === "session.shell.started").map((event) => event.id),
@@ -819,6 +831,44 @@ test("a refused Run note leaves its shell an ordinary command", { timeout: 30_00
     [],
   );
   assert.match(JSON.stringify(listed), /The following tool was executed by the user/);
+});
+
+// A Run is listed running as soon as it is requested, so its Stop must work then, and keep the command from running.
+test("Stop on a Run still waiting for an earlier operation keeps it from running", { timeout: 30_000 }, async (t) => {
+  const { url, server } = await startServer(t);
+  const sessionID = await createSession(url);
+  const stream = startEvents(url, "/api/event");
+  t.after(stream.close);
+  await stream.ready;
+  const messageID = "msg_250479eec0100D8K5Hs73crqFU";
+  const shellID = "sh_250479eec0100D8K5Hs73crqFU";
+  const synthetic = `${url}/api/session/${sessionID}/synthetic`;
+  assert.equal((await postJson(synthetic, replyCommandNote("fixture-run ran", messageID))).status, 200);
+  await holdQueue(url, sessionID);
+  const started = stream.waitFor("session.shell.started", (event) => event.id === "evt_250479eec0100D8K5Hs73crqFU");
+  const shell = postJson(`${url}/api/session/${sessionID}/shell`, { id: messageID, command: "fixture-run ran" });
+  await started;
+  const stopNote = await postJson(synthetic, {
+    text: "The user stopped the background command.",
+    metadata: { openchamberShellCancellation: { shellIDs: [shellID] } },
+    resume: false,
+  });
+  assert.equal(stopNote.status, 200);
+  const ended = stream.waitFor(
+    "session.shell.ended",
+    (event) => isRecord(event.data?.shell) && event.data.shell.id === shellID,
+  );
+  const note = stream.waitFor("session.synthetic", (event) => event.id === "evt_250479eec0100D8K5Hs73crqFU_done");
+  assert.equal((await fetch(`${url}/api/shell/${shellID}`, { method: "DELETE" })).status, 204);
+  // The fixture control is not queued behind the conversation it releases.
+  assert.equal((await releaseHeld(server, sessionID)).success, true);
+  assert.equal((await shell).status, 204);
+  const [end, done] = await Promise.all([ended, note]);
+  assert.equal(isRecord(end.data?.shell) ? end.data.shell.status : undefined, "killed");
+  assert.equal(isRecord(done.data?.metadata) ? done.data.metadata.state : undefined, "cancelled");
+  // `fixture-run ran` prints "ran" when it runs.
+  const run = (await listMessages(url, sessionID)).find((message) => message.id === messageID);
+  assert.deepEqual([run?.status, isRecord(run?.output) ? run.output.output : undefined], ["killed", ""]);
 });
 
 test("a Run whose note was admitted before an adapter restart is still a Run", { timeout: 30_000 }, async (t) => {
@@ -860,7 +910,7 @@ test("a fork keeps a finished Run from a reply", { timeout: 30_000 }, async (t) 
   const reply = (await listMessages(url, sessionID)).find((message) => message.type === "assistant");
   assert.ok(reply !== undefined && typeof reply.id === "string");
   const messageID = "msg_250479eec00a0D8K5Hs73crqFU";
-  const note = replyCommandNote("printf forked", messageID);
+  const note = { ...replyCommandNote("printf forked", messageID), id: "msg_250479eec00a1D8K5Hs73crqFU" };
   note.metadata.openchamberReplyCommand.replyMessageID = reply.id;
   const synthetic = `${url}/api/session/${sessionID}/synthetic`;
   assert.equal((await postJson(synthetic, note)).status, 200);
@@ -883,15 +933,21 @@ test("a fork keeps a finished Run from a reply", { timeout: 30_000 }, async (t) 
   const child: unknown = await forked.json();
   const childID = isRecord(child) && isRecord(child.data) ? child.data.id : undefined;
   assert.equal(typeof childID, "string");
+  const ids = [note.id, reply.id, messageID, `${messageID}_done`, `${messageID}u`, `${messageID}z`, continuation.id];
   const records = (await listMessages(url, String(childID)))
-    .filter((message) =>
-      [reply.id, messageID, `${messageID}_done`, `${messageID}u`, `${messageID}z`].includes(String(message.id)),
-    )
-    .map((message) => [message.id, message.type]);
+    .filter((message) => ids.includes(String(message.id)))
+    .map((message) => [message.id, message.type, message.metadata]);
+  // The note and the continuation keep the metadata OpenChamber links the block and its continuation by.
   assert.deepEqual(records, [
-    [reply.id, "assistant"],
-    [messageID, "shell"],
-    [`${messageID}_done`, "synthetic"],
+    [reply.id, "assistant", undefined],
+    [note.id, "synthetic", note.metadata],
+    [messageID, "shell", undefined],
+    [
+      `${messageID}_done`,
+      "synthetic",
+      { source: "shell", shellID: "sh_250479eec00a0D8K5Hs73crqFU", state: "completed", truncated: false, exit: 0 },
+    ],
+    [continuation.id, "synthetic", continuation.metadata],
   ]);
 });
 
@@ -932,7 +988,7 @@ test("a Run the agent's exit ends keeps what it printed", { timeout: 30_000 }, a
   assert.match(String(isRecord(end.data?.output) ? end.data.output.output : ""), /Waiting for login/);
 });
 
-test("a shell id another session's Run holds stays an ordinary shell", { timeout: 30_000 }, async (t) => {
+test("a shell id a queued Run in another session holds stays an ordinary shell", { timeout: 30_000 }, async (t) => {
   const { url, server } = await startServer(t);
   const first = await createSession(url);
   const second = await createSession(url);
@@ -941,7 +997,15 @@ test("a shell id another session's Run holds stays an ordinary shell", { timeout
   await stream.ready;
   const messageID = "msg_250479eec00d0D8K5Hs73crqFU";
   const shellID = "sh_250479eec00d0D8K5Hs73crqFU";
-  const { shell } = await runPending(url, server, first, "fixture-login", messageID);
+  assert.equal(
+    (await postJson(`${url}/api/session/${first}/synthetic`, replyCommandNote("fixture-run first", messageID))).status,
+    200,
+  );
+  // The first Run waits in its session's queue, not yet sent to OmO, when the second session asks for the same id.
+  await holdQueue(url, first);
+  const started = stream.waitFor("session.shell.started", (event) => event.data?.sessionID === first);
+  const shell = postJson(`${url}/api/session/${first}/shell`, { id: messageID, command: "fixture-run first" });
+  await started;
   assert.equal(
     (await postJson(`${url}/api/session/${second}/synthetic`, replyCommandNote("fixture-run other", messageID))).status,
     200,
@@ -959,20 +1023,31 @@ test("a shell id another session's Run holds stays an ordinary shell", { timeout
   assert.equal(isRecord(owner?.metadata) ? owner.metadata.sessionID : undefined, first);
   assert.equal(owner?.status, "running");
   assert.equal((await fetch(`${url}/api/shell/${shellID}`, { method: "DELETE" })).status, 204);
+  assert.equal((await releaseHeld(server, first)).success, true);
   assert.equal((await shell).status, 204);
 });
 
 test("a Run's live output keeps every byte of repetitive output", { timeout: 30_000 }, async (t) => {
   const { url, server } = await startServer(t);
   const sessionID = await createSession(url);
+  const stream = startEvents(url, "/api/event");
+  t.after(stream.close);
+  await stream.ready;
   const messageID = "msg_250479eec00e0D8K5Hs73crqFU";
   const shellID = "sh_250479eec00e0D8K5Hs73crqFU";
   const { shell } = await runPending(url, server, sessionID, "fixture-progress", messageID);
   const page: unknown = await (await fetch(`${url}/api/shell/${shellID}/output?cursor=221175`)).json();
   const data = isRecord(page) && isRecord(page.data) ? page.data : undefined;
   assert.deepEqual([data?.size, data?.output], [3 * 9 * 8192, "progress\n"]);
+  const ended = stream.waitFor(
+    "session.shell.ended",
+    (event) => isRecord(event.data?.shell) && event.data.shell.id === shellID,
+  );
   assert.equal((await fetch(`${url}/api/shell/${shellID}`, { method: "DELETE" })).status, 204);
   assert.equal((await shell).status, 204);
+  // The stopped card keeps only the output's tail, and says so.
+  const end = await ended;
+  assert.equal(isRecord(end.data?.output) ? end.data.output.truncated : undefined, true);
 });
 
 // OmO answers a triggered send when its turn ends, so admission must not hold the conversation queue meanwhile.
@@ -1003,6 +1078,175 @@ test("a continuation's turn leaves the queue free while it runs", { timeout: 30_
   // The fixture control is not queued behind the conversation it releases.
   assert.equal((await releaseHeld(server, sessionID)).success, true);
   await continued;
+});
+
+test("a synthetic id refused as invalid is admitted when sent again", { timeout: 30_000 }, async (t) => {
+  const { url } = await startServer(t);
+  const sessionID = await createSession(url);
+  const stream = startEvents(url, "/api/event");
+  t.after(stream.close);
+  await stream.ready;
+  const id = "msg_250479eec0110D8K5Hs73crqFU";
+  const synthetic = `${url}/api/session/${sessionID}/synthetic`;
+  assert.equal((await postJson(synthetic, { id, text: "first", description: 5 })).status, 400);
+  const delivered = stream.waitFor("session.inbox.delivered", (event) => event.data?.inboxID === id);
+  assert.equal((await postJson(synthetic, { id, text: "fixed", description: "note" })).status, 200);
+  await delivered;
+  const held = (await listMessages(url, sessionID)).find((message) => message.id === id);
+  assert.deepEqual([held?.type, held?.text], ["synthetic", "fixed"]);
+});
+
+// OpenCode returns the first admission for a repeated id, and a conflict for an id another kind of message holds
+// (core/session/inbox.ts `reconcile`).
+test("a repeated synthetic id answers with the first admission", { timeout: 30_000 }, async (t) => {
+  const { url } = await startServer(t);
+  const sessionID = await createSession(url);
+  const stream = startEvents(url, "/api/event");
+  t.after(stream.close);
+  await stream.ready;
+  const id = "msg_250479eec0120D8K5Hs73crqFU";
+  const synthetic = `${url}/api/session/${sessionID}/synthetic`;
+  const delivered = stream.waitFor("session.inbox.delivered", (event) => event.data?.inboxID === id);
+  assert.equal((await postJson(synthetic, { id, text: "first", description: "first note" })).status, 200);
+  await delivered;
+  const again: unknown = await (await postJson(synthetic, { id, text: "second" })).json();
+  const data = isRecord(again) && isRecord(again.data) ? again.data : undefined;
+  assert.deepEqual(
+    [data?.id, isRecord(data?.payload) ? data.payload.text : undefined, data?.description],
+    [id, "first", "first note"],
+  );
+  const user = "msg_250479eec0130D8K5Hs73crqFU";
+  const idle = stream.waitFor("session.idle", (event) => event.data?.sessionID === sessionID);
+  assert.equal((await postJson(`${url}/api/session/${sessionID}/prompt`, { id: user, text: "hello" })).status, 200);
+  await idle;
+  assert.equal((await postJson(synthetic, { id: user, text: "not a synthetic" })).status, 409);
+});
+
+test("a synthetic whose send failed is withdrawn and admitted when sent again", { timeout: 30_000 }, async (t) => {
+  const { url, server } = await startServer(t);
+  const sessionID = await createSession(url);
+  const stream = startEvents(url, "/api/event");
+  t.after(stream.close);
+  await stream.ready;
+  const pi = server["sessions"].get(sessionID)?.pi;
+  assert.ok(pi);
+  const send = pi.command.bind(pi);
+  let sends = 0;
+  t.mock.method(pi, "command", (command: Parameters<typeof send>[0], ...rest: unknown[]) => {
+    if (command.type === "send_custom_message" && command.customType !== "antechamber.instructions" && sends++ === 0)
+      return Promise.reject(new Error("fixture transport failure"));
+    return send(command, ...(rest as []));
+  });
+  const id = "msg_250479eec0140D8K5Hs73crqFU";
+  const synthetic = `${url}/api/session/${sessionID}/synthetic`;
+  const withdrawn = stream.waitFor("session.inbox.cancelled", (event) => event.data?.inboxID === id);
+  assert.equal((await postJson(synthetic, { id, text: "context" })).status, 200);
+  await withdrawn;
+  assert.equal(
+    (await listMessages(url, sessionID)).find((message) => message.id === id),
+    undefined,
+  );
+  const delivered = stream.waitFor("session.inbox.delivered", (event) => event.data?.inboxID === id);
+  assert.equal((await postJson(synthetic, { id, text: "context" })).status, 200);
+  await delivered;
+  assert.equal(sends, 2);
+});
+
+// Busy OmO steers a triggered send into the running turn and answers at once (core/agent-session.js
+// `sendCustomMessage`); the continuation is delivered only when that turn takes it.
+test("a continuation queued behind a running turn is delivered when the turn takes it", {
+  timeout: 30_000,
+}, async (t) => {
+  const { url, server } = await startServer(t);
+  const sessionID = await createSession(url);
+  const stream = startEvents(url, "/api/event");
+  t.after(stream.close);
+  await stream.ready;
+  const busy = stream.waitFor(
+    "session.status",
+    (event) => isRecord(event.data?.status) && event.data.status.type === "busy",
+  );
+  assert.equal((await postJson(`${url}/api/session/${sessionID}/prompt`, { text: "fixture-turn-held" })).status, 200);
+  await busy;
+  const id = "msg_250479eec0150D8K5Hs73crqFU";
+  const enqueued = stream.waitFor("session.inbox.enqueued", (event) => event.data?.inboxID === id);
+  assert.equal(
+    (await postJson(`${url}/api/session/${sessionID}/synthetic`, { id, text: "queued continuation", resume: true }))
+      .status,
+    200,
+  );
+  await enqueued;
+  assert.deepEqual(
+    stream.history.filter((event) => event.type === "session.inbox.delivered" && event.data?.inboxID === id),
+    [],
+  );
+  const delivered = stream.waitFor("session.inbox.delivered", (event) => event.data?.inboxID === id);
+  const continued = stream.waitFor(
+    "session.text.ended",
+    (event) => event.data?.text === "continued: queued continuation",
+  );
+  assert.equal((await releaseHeld(server, sessionID)).success, true);
+  await Promise.all([delivered, continued]);
+});
+
+test("a queued continuation a Stop dropped is withdrawn", { timeout: 30_000 }, async (t) => {
+  const { url, server } = await startServer(t);
+  const sessionID = await createSession(url);
+  const stream = startEvents(url, "/api/event");
+  t.after(stream.close);
+  await stream.ready;
+  const busy = stream.waitFor(
+    "session.status",
+    (event) => isRecord(event.data?.status) && event.data.status.type === "busy",
+  );
+  assert.equal((await postJson(`${url}/api/session/${sessionID}/prompt`, { text: "fixture-turn-held" })).status, 200);
+  await busy;
+  const id = "msg_250479eec0160D8K5Hs73crqFU";
+  const enqueued = stream.waitFor("session.inbox.enqueued", (event) => event.data?.inboxID === id);
+  assert.equal(
+    (await postJson(`${url}/api/session/${sessionID}/synthetic`, { id, text: "dropped continuation", resume: true }))
+      .status,
+    200,
+  );
+  await enqueued;
+  const pi = server["sessions"].get(sessionID)?.pi;
+  assert.ok(pi);
+  // OmO's Stop clears the input it queued (pi-agent-core agent.js `abort`).
+  assert.equal((await pi.command({ type: "abort" })).success, true);
+  const withdrawn = stream.waitFor("session.inbox.cancelled", (event) => event.data?.inboxID === id);
+  assert.equal((await releaseHeld(server, sessionID)).success, true);
+  await withdrawn;
+  assert.deepEqual(
+    stream.history.filter((event) => event.type === "session.inbox.delivered" && event.data?.inboxID === id),
+    [],
+  );
+});
+
+// OmO's answer is the command's outcome; the history read after it is the adapter's own business.
+test("a Run keeps its command's outcome when the history read after it fails", { timeout: 30_000 }, async (t) => {
+  const { url } = await startServer(t);
+  const sessionID = await createSession(url);
+  const stream = startEvents(url, "/api/event");
+  t.after(stream.close);
+  await stream.ready;
+  t.mock.method(console, "error", () => {});
+  const messageID = "msg_250479eec0170D8K5Hs73crqFU";
+  const shellID = "sh_250479eec0170D8K5Hs73crqFU";
+  const command = "fixture-run-refresh-fails rendered";
+  assert.equal(
+    (await postJson(`${url}/api/session/${sessionID}/synthetic`, replyCommandNote(command, messageID))).status,
+    200,
+  );
+  const ended = stream.waitFor(
+    "session.shell.ended",
+    (event) => isRecord(event.data?.shell) && event.data.shell.id === shellID,
+  );
+  const note = stream.waitFor("session.synthetic", (event) => event.id === "evt_250479eec0170D8K5Hs73crqFU_done");
+  assert.equal((await postJson(`${url}/api/session/${sessionID}/shell`, { id: messageID, command })).status, 204);
+  const [end, done] = await Promise.all([ended, note]);
+  assert.ok(isRecord(end.data?.shell) && isRecord(end.data.output));
+  assert.deepEqual([end.data.shell.status, end.data.shell.exit, end.data.output.output], ["exited", 0, "rendered"]);
+  assert.equal(isRecord(done.data?.metadata) ? done.data.metadata.state : undefined, "completed");
 });
 
 test("shell synthetic users arrive over v2 SSE without an optimistic prompt", { timeout: 30_000 }, async (t) => {
