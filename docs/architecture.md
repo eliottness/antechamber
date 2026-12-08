@@ -362,6 +362,46 @@ Successful executions use `session.execution.succeeded`; failed or interrupted
 executions do not later publish a success terminal. These transitions are
 translated in `src/v2.ts`.
 
+A failed step OmO retries is not shown as failed: OmO ends the run with
+`agent_end` `willRetry: true` (senpi 2026.11.23 `core/agent-session.js`
+`_willRetryAfterAgentEnd`), and a retry on the same model reports its own
+outcome. The translator holds the failed step until OmO says how it retries:
+`auto_retry_start` or the retry's next step completes it without its error,
+and if the session settles first (`agent_idle`; a fallback that found no model
+emits `retry_fallback_exhausted` and nothing else) it ends failed. A v2 step
+ends once (`finalizeStep`), so it cannot end clean first and fail later. OmO
+can compact before it decides whether to retry (`_runPrePromptCompaction`), so
+a compaction leaves the failed step held, and a same-model retry after it stays
+hidden like one without; v2 announces no summary row as a step, so the held
+step stays open across the compaction.
+
+OmO's model fallback is the other kind of retry: it answers a refusal or a
+provider failure by switching to the next model of its chain and retrying
+(`core/retry-fallback/controller.js` `applyCandidate`, which emits
+`retry_fallback_applied {from, to, reason}` after the switch and before the
+retry). The shipped chain for Claude Opus 5.5 leads to Claude Fable 5.2
+(`core/retry-fallback/settings.js`), so a refused prompt ended as a Fable error
+with no trace of the refusal or the switch (2026-12-08). OpenChamber 2.9 shows
+no error on a reply another reply follows (`components/chat/ChatMessage.tsx`
+`isFollowedByAssistant`), so the failed step ends failed and a row follows it
+(`msg_fallback_<failed id>`, one text part): the failure and "OmO switched from
+<from> to <to> and retried." A failure here is a reply that ends OmO's turn
+(`shouldTerminateAssistantTurn`): an error, an abort, or a refusal that stopped
+on a tool call (`stopDetails.type`). OmO retries nothing after a user's Stop
+(`_willRetryAfterAgentEnd`), so a fallback after an abort proves the provider
+stopped it; a transport timeout can arrive untagged (pi-ai `utils/retry.js`). A
+refused reply's tools never run, so its cards end as soon as it ends. A rung
+that only changes the thinking level keeps the model and is a same-model
+retry. History rebuilds the row from the `model_change` entry OmO
+stores with `reason: "fallback"` and `originalProvider`/`originalModelId`,
+after that turn's failed reply, past rows such as a compaction OmO made for the
+switch. OmO stores `duringTurn` only when true (`core/session-manager.js`
+`appendModelChange`), so a switch without it, such as one before a prompt,
+names no reply. The row
+keeps its id across a restart and is never bound to a native entry
+(`bindOrdinaryEntry`). Its failure text is what OmO reported: live, OmO can
+reword an account limit it stores in the provider's words.
+
 When the RPC process exits during a turn, the adapter finalizes streaming text,
 reasoning, and tool parts before publishing the session error and idle status.
 This prevents cards from remaining in a running state after process exit

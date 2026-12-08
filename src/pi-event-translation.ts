@@ -30,7 +30,7 @@ import {
   toolFailed,
 } from "./tool-map.js";
 import { TodoBridge, type TodoUpdated } from "./todo-bridge.js";
-import { readSessionTree, recordTurn } from "./session-tree.js";
+import { FALLBACK_NOTICE_PREFIX, readSessionTree, recordTurn } from "./session-tree.js";
 import { touchedFiles } from "./session-diff.js";
 import { getAgentName } from "./agent-name.js";
 import { userMessageModel } from "./thinking-levels.js";
@@ -90,6 +90,70 @@ export function piStopReason(
     default:
       return {};
   }
+}
+
+/** A refusal that stopped on a tool call; OmO ends the turn without running its tools (pi-ai utils/stop-details.js). */
+function isRefusedToolUse(message: { stopReason?: string; stopDetails?: { type?: string } }): boolean {
+  const type = message.stopDetails?.type;
+  return message.stopReason === "toolUse" && (type === "refusal" || type === "sensitive");
+}
+
+/**
+ * The failure a model fallback after this reply names, or undefined for a reply that finished: the replies that end
+ * OmO's turn (pi-agent-core assistant-terminal-state.js `shouldTerminateAssistantTurn`). An abort counts: OmO retries
+ * none after a user's Stop (core/agent-session.js `_willRetryAfterAgentEnd`), so a fallback after one proves the
+ * provider stopped it, and a transport timeout can arrive as an untagged abort (pi-ai utils/retry.js).
+ */
+export function retriedFailure(message: {
+  stopReason?: string;
+  errorMessage?: string;
+  stopDetails?: { type?: string };
+}): string | undefined {
+  if (message.stopReason === "error") return message.errorMessage ?? "Provider error";
+  if (message.stopReason === "aborted") return message.errorMessage ?? "The provider stopped the reply.";
+  if (isRefusedToolUse(message)) return message.errorMessage ?? "The model declined this request.";
+  return undefined;
+}
+
+/**
+ * OmO's model fallback answers a refusal or a provider failure by retrying the reply on the next model of its chain
+ * (core/retry-fallback/controller.js `applyCandidate`). OpenChamber shows no error on a reply another reply follows
+ * (2.9 components/chat/ChatMessage.tsx `isFollowedByAssistant`), so the failed reply is followed by this row: why it
+ * failed and which model retried it. Live it comes from `retry_fallback_applied`, in history from the `model_change`
+ * entry with reason `fallback`; its id follows the failed reply's, which keeps it across a restart.
+ */
+export function fallbackNotice(
+  failed: OCAssistantMessage,
+  failure: string,
+  from: string,
+  to: string,
+  at: number,
+): { info: OCAssistantMessage; parts: OCTextPart[] } {
+  const stem = failed.id.replace(/^msg_/, "");
+  const id = `${FALLBACK_NOTICE_PREFIX}${stem}`;
+  const info: OCAssistantMessage = {
+    id,
+    sessionID: failed.sessionID,
+    role: "assistant",
+    time: { created: at, completed: at },
+    parentID: failed.parentID,
+    modelID: failed.modelID,
+    providerID: failed.providerID,
+    mode: failed.mode,
+    path: failed.path,
+    cost: 0,
+    tokens: { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } },
+    finish: "stop",
+  };
+  const part: OCTextPart = {
+    id: `prt_fallback_${stem}`,
+    sessionID: failed.sessionID,
+    messageID: id,
+    type: "text",
+    text: `${failure}\n\nOmO switched from ${from} to ${to} and retried.`,
+    time: { start: at, end: at },
+  };
+  return { info, parts: [part] };
 }
 
 export function textOf(content: string | Array<Record<string, unknown>> | undefined): string {
@@ -268,6 +332,10 @@ export class PiEventTranslator {
    * completed message's error as "failed to send message", and v2 cannot retract a `session.step.failed`.
    */
   private heldFailures = new WeakMap<OCMessageWithParts["info"], Pick<OCAssistantMessage, "finish" | "error">>();
+  /** Held failures OmO said it retries (`agent_end` `willRetry`), until it says how. */
+  private retriedFailures = new WeakSet<OCMessageWithParts["info"]>();
+  /** The run's last reply when it failed in a way OmO retries, until the next reply starts or the session settles. */
+  private failedAttempts = new WeakMap<ManagedSession, { info: OCAssistantMessage; failure: string }>();
 
   constructor(private services: PiEventServices) {}
 
@@ -445,6 +513,7 @@ export class PiEventTranslator {
       case "agent_idle":
       case "agent_end":
       case "auto_retry_start":
+      case "retry_fallback_applied":
       case "turn_end":
       case "extension_error":
         this.onLifecycleEvent(s, ev);
@@ -530,8 +599,10 @@ export class PiEventTranslator {
         return;
       case "agent_end":
         if (ev.willRetry === true) {
-          // auto-retry keeps the session busy, and the failed step it retries is not a failure to report.
-          this.completeHeldFailures(s, false);
+          // auto-retry keeps the session busy. A retry on the same model is not a failure to report, but a retry on
+          // another model is (`retry_fallback_applied`): the failed step waits until OmO says which. A step ends once
+          // in v2 (V2EventTranslator `finalizeStep`), so it cannot complete clean first and fail later.
+          this.markRetried(s);
           return;
         }
         if (s.interruptRequested)
@@ -549,6 +620,10 @@ export class PiEventTranslator {
         this.services.persistMeta(s);
         return;
       case "agent_idle":
+        // A retry OmO announced but never started (its fallback found no model to switch to, core/agent-session.js
+        // `_emitFallbackExhausted`) leaves the step failed, before the idle outcome reads it.
+        this.failHeldFailures(s);
+        this.failedAttempts.delete(s);
         // agent_end closes one run, not the session: OmO may still retry or
         // start a deferred continuation. Only agent_idle settles that work.
         if (s.interruptRequested) {
@@ -572,7 +647,12 @@ export class PiEventTranslator {
         this.services.emitDiff(s);
         return;
       }
+      case "retry_fallback_applied":
+        if (typeof ev.from === "string" && typeof ev.to === "string") this.completeFallback(s, ev.from, ev.to);
+        return;
       case "auto_retry_start":
+        // A retry on the same model: the failed step is not reported.
+        this.completeHeldFailures(s, false);
         this.setStatus(s, {
           type: "retry",
           attempt: Number(ev.attempt ?? 1),
@@ -690,6 +770,8 @@ export class PiEventTranslator {
         // close any earlier step still waiting on cards (e.g. a background task)
         // before this one opens; v2 clients must never see an ended step reopen.
         this.completeAwaitingTools(s);
+        // The retry's reply started: a later switch is not about the reply before it.
+        this.failedAttempts.delete(s);
         // pi stamps the assistant message with the model really serving it.
         // Trust that over our snapshot, which goes stale whenever pi switches on
         // its own side (subagent routing, an in-session /model, a resumed file).
@@ -740,6 +822,7 @@ export class PiEventTranslator {
               role?: string;
               stopReason?: string;
               errorMessage?: string;
+              stopDetails?: { type?: string };
               usage?: PiUsage;
               provider?: unknown;
               model?: unknown;
@@ -769,6 +852,12 @@ export class PiEventTranslator {
         const stop = piStopReason(ended.stopReason, ended.errorMessage);
         if (ended.stopReason === "error") this.heldFailures.set(s.streaming.message, stop);
         else Object.assign(s.streaming.message, stop);
+        // What a model fallback after this reply would name (`retry_fallback_applied`).
+        const failure = retriedFailure(ended);
+        if (failure === undefined) this.failedAttempts.delete(s);
+        else this.failedAttempts.set(s, { info: s.streaming.message, failure });
+        // A refused reply's tools never run, so its cards end now and it completes without waiting on them.
+        if (isRefusedToolUse(ended)) this.endUnrunTools(s, s.streaming.message.id);
         // OpenCode completes an assistant message only after its tools settle, and
         // OpenChamber marks active tools under a completed message as Interrupted.
         // pi ends a toolUse message before executing its tool calls, so defer its
@@ -796,8 +885,11 @@ export class PiEventTranslator {
           delete s.heldCompactionEnd;
           return;
         }
-        // An auto-compaction can fall between steps; its summary is a new step.
-        this.completeAwaitingTools(s);
+        // An auto-compaction can fall between steps; its summary is a new step. A failure OmO said it retries stays
+        // held: OmO compacts before it decides (core/agent-session.js `_runPrePromptCompaction`), and the retry, a
+        // fallback or the session settling says how it ends. v2 announces no summary row as a step, so its step can
+        // stay open across the compaction.
+        this.completeAwaitingTools(s, true);
         s.compactionID ??= id("msg");
         s.compactionReason = typeof ev.reason === "string" ? ev.reason : "manual";
         this.services.emit(s.info.directory, {
@@ -1198,22 +1290,83 @@ export class PiEventTranslator {
     this.completeAwaitingTools(s); // the run is over
   }
 
-  /** Complete held errored messages: with their error when the run failed, without it when OmO retries the step. */
-  private completeHeldFailures(s: ManagedSession, failed: boolean): void {
+  /**
+   * Complete held errored messages: with their error when the run failed, without it when OmO retries the step on
+   * the same model. A step OmO announced it retries completes without its error unless a model fallback took it, and
+   * `holdRetried` leaves it held.
+   */
+  private completeHeldFailures(s: ManagedSession, failed: boolean, holdRetried = false): void {
     const now = Date.now();
     for (const { info } of s.messages ?? []) {
       const stop = this.heldFailures.get(info);
-      if (stop === undefined || info.role !== "assistant") continue;
+      if (stop === undefined || info.role !== "assistant" || (holdRetried && this.retriedFailures.has(info))) continue;
       this.heldFailures.delete(info);
-      if (failed) Object.assign(info, stop);
+      const retried = this.retriedFailures.delete(info);
+      if (failed && !retried) Object.assign(info, stop);
       info.time.completed = now;
       this.services.emit(s.info.directory, { type: "message.updated", properties: { info } });
     }
   }
 
-  /** Complete every ended message of this session still waiting on its tools. */
-  private completeAwaitingTools(s: ManagedSession): void {
+  private markRetried(s: ManagedSession): void {
+    for (const { info } of s.messages ?? []) if (this.heldFailures.has(info)) this.retriedFailures.add(info);
+  }
+
+  /**
+   * OmO retries the failed reply on another model: the reply ends failed, and a row after it says why and which model
+   * retried it. A rung that only changes the thinking level stays on the model (core/retry-fallback/candidates.js), so
+   * it is a same-model retry.
+   */
+  private completeFallback(s: ManagedSession, from: string, to: string): void {
+    const attempt = this.failedAttempts.get(s);
+    this.failedAttempts.delete(s);
+    if (attempt === undefined || from === to) return;
+    const now = Date.now();
+    const stop = this.heldFailures.get(attempt.info);
+    if (stop !== undefined) {
+      this.heldFailures.delete(attempt.info);
+      this.retriedFailures.delete(attempt.info);
+      Object.assign(attempt.info, stop);
+      attempt.info.time.completed = now;
+      this.services.emit(s.info.directory, { type: "message.updated", properties: { info: attempt.info } });
+    }
+    // Opened, filled, then completed, so its text is inside its v2 step (V2EventTranslator ends a step once).
+    const notice = fallbackNotice(attempt.info, attempt.failure, from, to, now);
+    const { info } = notice;
+    delete info.time.completed;
+    s.messages?.push(notice);
+    this.services.emit(s.info.directory, { type: "message.updated", properties: { info } });
+    for (const part of notice.parts) this.emitPart(s, part);
+    info.time.completed = now;
+    this.services.emit(s.info.directory, { type: "message.updated", properties: { info } });
+  }
+
+  /** End the cards of a reply whose tools OmO never runs. */
+  private endUnrunTools(s: ManagedSession, messageID: string): void {
+    const now = Date.now();
+    for (const part of s.toolByCallId.values()) {
+      if (part.messageID !== messageID || (part.state.status !== "pending" && part.state.status !== "running"))
+        continue;
+      const start = part.state.status === "pending" ? now : part.state.time.start;
+      part.state = {
+        status: "error",
+        input: part.state.input ?? {},
+        error: "Not run: the model refused this reply",
+        time: { start, end: now },
+      };
+      this.emitPart(s, part);
+    }
+  }
+
+  /** The session settled: every held failure, retried or not, ends with its error. */
+  private failHeldFailures(s: ManagedSession): void {
+    for (const { info } of s.messages ?? []) this.retriedFailures.delete(info);
     this.completeHeldFailures(s, true);
+  }
+
+  /** Complete every ended message of this session still waiting on its tools. */
+  private completeAwaitingTools(s: ManagedSession, holdRetried = false): void {
+    this.completeHeldFailures(s, true, holdRetried);
     const now = Date.now();
     for (const { info } of s.messages ?? []) {
       if (!this.awaitingTools.has(info) || info.role !== "assistant") continue;

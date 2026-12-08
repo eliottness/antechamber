@@ -16,7 +16,15 @@ import { contextMessageID } from "./prompt-parts.js";
 import { bindMessageEntries, type Entries, type TreeEntry } from "./session-tree.js";
 import { evalAgentSession, taskParts, updateTaskParts, taskCompletions } from "./subagents.js";
 import { shellTitle, shellUserMessage } from "./session-commands.js";
-import { compactionMessages, piModelId, piStopReason, textOf, type PiUsage } from "./pi-event-translation.js";
+import {
+  compactionMessages,
+  fallbackNotice,
+  piModelId,
+  piStopReason,
+  retriedFailure,
+  textOf,
+  type PiUsage,
+} from "./pi-event-translation.js";
 import {
   backgroundID,
   backgroundMessage,
@@ -38,6 +46,12 @@ interface PiFileEntry {
   timestamp?: string | number;
   provider?: string;
   modelId?: string;
+  /** `model_change` entries: `fallback` when OmO's model fallback switched away from the original model */
+  reason?: string;
+  originalProvider?: string;
+  originalModelId?: string;
+  /** `model_change` entries: true for a switch retrying a reply of the turn, absent otherwise (session-manager.js) */
+  duringTurn?: boolean;
   /** `thinking_level_change` entries */
   thinkingLevel?: string;
   message?: PiFileMessage;
@@ -66,6 +80,7 @@ export interface PiFileMessage {
   responseModel?: string;
   stopReason?: string;
   errorMessage?: string;
+  stopDetails?: { type?: string };
   timestamp?: number;
   toolCallId?: string;
   toolName?: string;
@@ -228,10 +243,21 @@ export function parsePiSessionText(s: ManagedSession, agentName: string, raw: st
   };
 
   let lastAt = 0;
+  // This turn's last reply when it failed in a way OmO retries, for a model fallback that follows it.
+  let failedAttempt: { info: OCAssistantMessage; failure: string } | undefined;
   for (const e of chain) {
     lastAt = Math.max(lastAt, entryTime(e));
     if (e.type === "model_change" && typeof e.provider === "string" && typeof e.modelId === "string") {
       currentModel = { providerID: e.provider, modelID: e.modelId };
+      // OmO's model fallback retries this turn's failed reply on the new model (pi-event-translation.ts
+      // `fallbackNotice`). OmO stores `duringTurn` only when true (core/session-manager.js `appendModelChange`):
+      // a switch before a prompt, or one to the same model, retries no reply.
+      const from = `${e.originalProvider}/${e.originalModelId}`;
+      const to = `${e.provider}/${e.modelId}`;
+      const switched = e.reason === "fallback" && e.duringTurn === true && e.originalModelId !== undefined;
+      if (switched && failedAttempt !== undefined && from !== to)
+        out.push(fallbackNotice(failedAttempt.info, failedAttempt.failure, from, to, entryTime(e)));
+      if (switched) failedAttempt = undefined;
       continue;
     }
     if (e.type === "thinking_level_change" && typeof e.thinkingLevel === "string") {
@@ -340,6 +366,7 @@ export function parsePiSessionText(s: ManagedSession, agentName: string, raw: st
         },
       ];
       out.push({ info, parts });
+      failedAttempt = undefined;
       continue;
     }
 
@@ -508,6 +535,8 @@ export function parsePiSessionText(s: ManagedSession, agentName: string, raw: st
         typeof m.timestamp === "number" ? m.timestamp : created,
       );
       out.push({ info, parts });
+      const failure = retriedFailure(m);
+      failedAttempt = failure === undefined ? undefined : { info, failure };
       continue;
     }
 

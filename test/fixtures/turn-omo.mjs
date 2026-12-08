@@ -87,6 +87,62 @@ const start = (cmd) => {
   active = cmd;
   send({ type: "agent_start" });
   user(cmd);
+  // OmO's model fallback after a refusal, as a refused prompt recorded it on 2026-12-08 (omo 5.1.83, senpi
+  // 2026.11.23): the refused reply ends in error, agent_end says the run is retried (core/agent-session.js
+  // `_willRetryAfterAgentEnd`), the switch is stored as a `model_change` entry with reason `fallback` and announced
+  // as `retry_fallback_applied` (core/retry-fallback/controller.js `applyCandidate`), then the retry runs on the
+  // fallback model.
+  if (cmd.message === "refusal-fallback") {
+    const refused = {
+      role: "assistant",
+      content: [],
+      provider: "anthropic",
+      model: "claude-opus-5-5",
+      timestamp: 1100,
+      stopReason: "error",
+      stopDetails: { type: "refusal" },
+      errorMessage: "Cyber safeguards flagged this message.",
+    };
+    send({ type: "message_start", message: refused, clientMessageId: cmd.clientMessageId });
+    record("message", { message: refused });
+    send({ type: "message_end", message: refused, clientMessageId: cmd.clientMessageId });
+    send({ type: "agent_end", willRetry: true });
+    record("model_change", {
+      provider: "anthropic",
+      modelId: "claude-fable-5-2",
+      reason: "fallback",
+      originalProvider: "anthropic",
+      originalModelId: "claude-opus-5-5",
+      source: "fallback",
+      duringTurn: true,
+    });
+    send({
+      type: "retry_fallback_applied",
+      from: "anthropic/claude-opus-5-5",
+      to: "anthropic/claude-fable-5-2",
+      chainKey: "anthropic/claude-opus-5-5",
+      reason: "refusal",
+    });
+    // The retry handler announces the retry after the switch (core/agent-session.js `_handleRetryableError`).
+    send({ type: "auto_retry_start", attempt: 1, maxAttempts: 1, delayMs: 0, errorMessage: refused.errorMessage });
+    send({ type: "agent_start" });
+    const retried = {
+      role: "assistant",
+      content: [{ type: "text", text: "retried" }],
+      provider: "anthropic",
+      model: "claude-fable-5-2",
+      timestamp: 1200,
+      stopReason: "stop",
+    };
+    send({ type: "message_start", message: retried, clientMessageId: cmd.clientMessageId });
+    send({ type: "message_update", assistantMessageEvent: { type: "text_delta", contentIndex: 0, delta: "retried" } });
+    record("message", { message: retried });
+    send({ type: "message_end", message: retried, clientMessageId: cmd.clientMessageId });
+    send({ type: "agent_end" });
+    active = undefined;
+    send({ type: "agent_idle" });
+    return;
+  }
   if (cmd.message === "background-results") {
     // Raw RPC capture of installed omo-ai 5.1.33 / senpi runtime, 2026-10-17.
     const calls = [
