@@ -7,6 +7,8 @@ and this project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [2.1.3] - 2026-12-08
+
 ### Fixed
 
 - When OmO retries a refused or failed reply on another model, the transcript now shows a line after that reply with
