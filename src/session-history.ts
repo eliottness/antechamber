@@ -50,7 +50,7 @@ interface PiFileEntry {
   reason?: string;
   originalProvider?: string;
   originalModelId?: string;
-  /** `model_change` entries: false for a switch before a prompt, true for one retrying a reply of the turn */
+  /** `model_change` entries: true for a switch retrying a reply of the turn, absent otherwise (session-manager.js) */
   duringTurn?: boolean;
   /** `thinking_level_change` entries */
   thinkingLevel?: string;
@@ -80,8 +80,6 @@ export interface PiFileMessage {
   responseModel?: string;
   stopReason?: string;
   errorMessage?: string;
-  /** `provider` when the provider, not the user, aborted the reply */
-  abortSource?: string;
   stopDetails?: { type?: string };
   timestamp?: number;
   toolCallId?: string;
@@ -252,10 +250,11 @@ export function parsePiSessionText(s: ManagedSession, agentName: string, raw: st
     if (e.type === "model_change" && typeof e.provider === "string" && typeof e.modelId === "string") {
       currentModel = { providerID: e.provider, modelID: e.modelId };
       // OmO's model fallback retries this turn's failed reply on the new model (pi-event-translation.ts
-      // `fallbackNotice`). A switch before a prompt (`duringTurn: false`) or to the same model retries no reply.
+      // `fallbackNotice`). OmO stores `duringTurn` only when true (core/session-manager.js `appendModelChange`):
+      // a switch before a prompt, or one to the same model, retries no reply.
       const from = `${e.originalProvider}/${e.originalModelId}`;
       const to = `${e.provider}/${e.modelId}`;
-      const switched = e.reason === "fallback" && e.duringTurn !== false && e.originalModelId !== undefined;
+      const switched = e.reason === "fallback" && e.duringTurn === true && e.originalModelId !== undefined;
       if (switched && failedAttempt !== undefined && from !== to)
         out.push(fallbackNotice(failedAttempt.info, failedAttempt.failure, from, to, entryTime(e)));
       if (switched) failedAttempt = undefined;

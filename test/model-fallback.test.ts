@@ -45,6 +45,14 @@ test("a reply OmO retried on another model is followed by a row naming the failu
       ["session.step.ended", live[2]?.[0]],
     ],
   );
+  // OpenChamber renders the row's v2 text.
+  const noticeID = String(live[1]?.[0]);
+  assert.deepEqual(
+    h.frames
+      .filter((frame) => frame.type === "session.text.ended" && frame.data.assistantMessageID === noticeID)
+      .map((frame) => frame.data.text),
+    [`${refusal}\n\n${switched}`],
+  );
   // The row is no native reply: the retry keeps its own entry across a restart.
   await h.restart();
   assert.deepEqual(replies(h.manager.messages(info.id) ?? []), live);
@@ -133,8 +141,9 @@ test("history names a fallback after the turn's failed reply, past a compaction 
 });
 
 test("history names no fallback for a switch before a prompt or one that keeps the model", () => {
-  // OmO routes a new prompt around a held model before storing it (`duringTurn: false`), after the last turn failed.
-  const preflight = transcript(user("go"), refused, fallback({ duringTurn: false }), user("again"), retried);
+  // OmO routes a new prompt around a held model before storing it, after the last turn failed; it stores
+  // `duringTurn` only when true (core/session-manager.js `appendModelChange`).
+  const preflight = transcript(user("go"), refused, fallback({ duringTurn: undefined }), user("again"), retried);
   assert.deepEqual(notices(parsePiSessionText(session(), "OmO", preflight)), []);
   // A rung that only changes the thinking level stays on the model (core/retry-fallback/candidates.js).
   const effort = transcript(user("go"), refused, fallback({ modelId: "claude-opus-5-5" }), retried);

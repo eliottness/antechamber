@@ -130,47 +130,86 @@ const switchTo = (failed: Record<string, unknown>, from: string, to: string) => 
 
 // Not every reply OmO retries ends in error (pi-agent-core assistant-terminal-state.js `shouldTerminateAssistantTurn`).
 test("a provider timeout or a refusal stopped on a tool call names its fallback too", (t) => {
+  // A transport timeout can arrive as an untagged abort (pi-ai utils/retry.js); OmO retries no user Stop, so a
+  // fallback after an abort names it.
   const timeout = replaySession(t);
-  timeout.feed(
-    ...switchTo({ stopReason: "aborted", abortSource: "provider", errorMessage: "transport timeout" }, "a/x", "b/y"),
-  );
-  assert.deepEqual(fallbackRows(timeout.events), ["transport timeout\n\nOmO switched from a/x to b/y and retried."]);
+  timeout.feed(...switchTo({ stopReason: "aborted", errorMessage: "Request timed out." }, "a/x", "b/y"));
+  assert.deepEqual(fallbackRows(timeout.events), ["Request timed out.\n\nOmO switched from a/x to b/y and retried."]);
+  // A refused reply's tools never run: its card ends at once, and its step ends once.
   const refused = replaySession(t);
-  refused.feed(...switchTo({ stopReason: "toolUse", stopDetails: { type: "refusal" } }, "a/x", "b/y"));
-  assert.deepEqual(fallbackRows(refused.events), [
-    "The model declined this request.\n\nOmO switched from a/x to b/y and retried.",
-  ]);
-  // A user's Stop is not a failure OmO retries.
-  const stopped = replaySession(t);
-  stopped.feed(...switchTo({ stopReason: "aborted", errorMessage: "Cancelled" }, "a/x", "b/y"));
-  assert.deepEqual(fallbackRows(stopped.events), []);
-});
-
-// OmO can compact before it picks the fallback (core/agent-session.js `_runPrePromptCompaction`), which closes the
-// failed step first; the switch still names that reply.
-test("a fallback after a compaction still names the reply it retried", (t) => {
-  const { events, feed } = replaySession(t);
-  const [start, began, failed, retrying, ...rest] = switchTo(
-    { stopReason: "error", errorMessage: "overloaded" },
+  const [start, began, ended, ...rest] = switchTo(
+    { stopReason: "toolUse", stopDetails: { type: "refusal" } },
     "a/x",
     "b/y",
   );
-  feed(
+  refused.feed(
     start ?? {},
     began ?? {},
-    failed ?? {},
-    retrying ?? {},
-    { type: "compaction_start", reason: "overflow" },
-    {
-      type: "compaction_end",
-      reason: "overflow",
-      result: { summary: "Earlier work", firstKeptEntryId: "e0", tokensBefore: 10 },
-      aborted: false,
-      willRetry: false,
-    },
+    ...toolCall("call_refused", "bash", { command: "true" }),
+    ended ?? {},
     ...rest,
   );
-  assert.deepEqual(fallbackRows(events), ["overloaded\n\nOmO switched from a/x to b/y and retried."]);
+  assert.deepEqual(fallbackRows(refused.events), [
+    "The model declined this request.\n\nOmO switched from a/x to b/y and retried.",
+  ]);
+  const card = refused.events.findLast(
+    (event) => event.type === "message.part.updated" && event.properties.part.type === "tool",
+  );
+  assert.ok(card?.type === "message.part.updated" && card.properties.part.type === "tool");
+  assert.equal(card.properties.part.state.status, "error");
+  // The refused reply, the row and the retry.
+  assert.equal(refused.frames.filter((type) => type === "session.step.started").length, 3, refused.frames.join(","));
+});
+
+/** OmO compacts before it decides whether to retry (core/agent-session.js `_runPrePromptCompaction`). */
+const compactedRetry = (reason: string, summary: boolean, after: Record<string, unknown>[]) => [
+  { type: "agent_start" },
+  assistantStart,
+  { type: "message_end", message: { role: "assistant", stopReason: "error", errorMessage: "overloaded" } },
+  { type: "agent_end", willRetry: true },
+  { type: "compaction_start", reason },
+  {
+    type: "compaction_end",
+    reason,
+    ...(summary ? { result: { summary: "Earlier work", firstKeptEntryId: "e0", tokensBefore: 10 } } : {}),
+    aborted: !summary,
+    willRetry: true,
+  },
+  ...after,
+];
+const retryOn = (to?: string) => [
+  ...(to === undefined
+    ? []
+    : [{ type: "retry_fallback_applied", from: "a/x", to, chainKey: "a/x", reason: "transient" }]),
+  { type: "auto_retry_start", attempt: 1, delayMs: 0, errorMessage: "retrying" },
+  { type: "agent_start" },
+  assistantStart,
+  assistantEnd("stop"),
+  { type: "agent_end" },
+  { type: "agent_idle" },
+];
+
+test("a failure OmO compacts before retrying ends failed, and a fallback after it still names it", (t) => {
+  // The compaction fails, so OmO never retries: the run failed.
+  const blocked = replaySession(t);
+  blocked.feed(...compactedRetry("threshold", false, [{ type: "agent_idle" }]));
+  assert.ok(blocked.frames.includes("session.step.failed"), blocked.frames.join(","));
+  assert.ok(blocked.frames.includes("session.execution.failed"), blocked.frames.join(","));
+  assert.ok(!blocked.frames.includes("session.execution.succeeded"), blocked.frames.join(","));
+  // The compaction succeeds and OmO falls back: the reply failed once, then the row and the retry.
+  const switched = replaySession(t);
+  switched.feed(...compactedRetry("threshold", true, retryOn("b/y")));
+  assert.deepEqual(fallbackRows(switched.events), ["overloaded\n\nOmO switched from a/x to b/y and retried."]);
+  assert.equal(switched.frames.filter((type) => type === "session.step.failed").length, 1, switched.frames.join(","));
+  assert.equal(switched.frames.filter((type) => type === "session.step.started").length, 3, switched.frames.join(","));
+  assert.ok(switched.frames.includes("session.execution.succeeded"), switched.frames.join(","));
+});
+
+test("a failure the overflow compaction answers stays hidden while the retry runs", (t) => {
+  const { frames, feed } = replaySession(t);
+  feed(...compactedRetry("overflow", true, retryOn()));
+  assert.ok(!frames.includes("session.step.failed"), frames.join(","));
+  assert.ok(frames.includes("session.execution.succeeded"), frames.join(","));
 });
 
 // A rung that only changes the thinking level stays on the model (core/retry-fallback/candidates.js).

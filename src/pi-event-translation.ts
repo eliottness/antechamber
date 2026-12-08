@@ -92,22 +92,26 @@ export function piStopReason(
   }
 }
 
+/** A refusal that stopped on a tool call; OmO ends the turn without running its tools (pi-ai utils/stop-details.js). */
+function isRefusedToolUse(message: { stopReason?: string; stopDetails?: { type?: string } }): boolean {
+  const type = message.stopDetails?.type;
+  return message.stopReason === "toolUse" && (type === "refusal" || type === "sensitive");
+}
+
 /**
- * The failure OmO retries a reply for, as its text, or undefined for a reply that finished: an error, an abort the
- * provider caused, or a refusal (pi-agent-core assistant-terminal-state.js `shouldTerminateAssistantTurn`, senpi
- * core/turn-retry-eligibility.js, pi-ai utils/stop-details.js `isClassifierRefusal`). A user's Stop is not one.
+ * The failure a model fallback after this reply names, or undefined for a reply that finished: the replies that end
+ * OmO's turn (pi-agent-core assistant-terminal-state.js `shouldTerminateAssistantTurn`). An abort counts: OmO retries
+ * none after a user's Stop (core/agent-session.js `_willRetryAfterAgentEnd`), so a fallback after one proves the
+ * provider stopped it, and a transport timeout can arrive as an untagged abort (pi-ai utils/retry.js).
  */
 export function retriedFailure(message: {
   stopReason?: string;
   errorMessage?: string;
-  abortSource?: string;
   stopDetails?: { type?: string };
 }): string | undefined {
   if (message.stopReason === "error") return message.errorMessage ?? "Provider error";
-  if (message.stopReason === "aborted")
-    return message.abortSource === "provider" ? (message.errorMessage ?? "Provider timeout") : undefined;
-  const refusal = message.stopDetails?.type === "refusal" || message.stopDetails?.type === "sensitive";
-  if (message.stopReason === "toolUse" && refusal) return message.errorMessage ?? "The model declined this request.";
+  if (message.stopReason === "aborted") return message.errorMessage ?? "The provider stopped the reply.";
+  if (isRefusedToolUse(message)) return message.errorMessage ?? "The model declined this request.";
   return undefined;
 }
 
@@ -818,7 +822,6 @@ export class PiEventTranslator {
               role?: string;
               stopReason?: string;
               errorMessage?: string;
-              abortSource?: string;
               stopDetails?: { type?: string };
               usage?: PiUsage;
               provider?: unknown;
@@ -853,6 +856,8 @@ export class PiEventTranslator {
         const failure = retriedFailure(ended);
         if (failure === undefined) this.failedAttempts.delete(s);
         else this.failedAttempts.set(s, { info: s.streaming.message, failure });
+        // A refused reply's tools never run, so its cards end now and it completes without waiting on them.
+        if (isRefusedToolUse(ended)) this.endUnrunTools(s, s.streaming.message.id);
         // OpenCode completes an assistant message only after its tools settle, and
         // OpenChamber marks active tools under a completed message as Interrupted.
         // pi ends a toolUse message before executing its tool calls, so defer its
@@ -880,7 +885,11 @@ export class PiEventTranslator {
           delete s.heldCompactionEnd;
           return;
         }
-        // An auto-compaction can fall between steps; its summary is a new step.
+        // An auto-compaction can fall between steps; its summary is a new step. A step ends once, so a failure OmO
+        // said it retries ends here, before OmO decides: OmO compacts first and may then not retry
+        // (core/agent-session.js `_runPrePromptCompaction`). Only the compaction answering an overflow error is that
+        // failure's retry (`_getAutoCompactionReason`), so its failed attempt stays hidden.
+        if (ev.reason !== "overflow") for (const { info } of s.messages ?? []) this.retriedFailures.delete(info);
         this.completeAwaitingTools(s);
         s.compactionID ??= id("msg");
         s.compactionReason = typeof ev.reason === "string" ? ev.reason : "manual";
@@ -1330,6 +1339,23 @@ export class PiEventTranslator {
     for (const part of notice.parts) this.emitPart(s, part);
     info.time.completed = now;
     this.services.emit(s.info.directory, { type: "message.updated", properties: { info } });
+  }
+
+  /** End the cards of a reply whose tools OmO never runs. */
+  private endUnrunTools(s: ManagedSession, messageID: string): void {
+    const now = Date.now();
+    for (const part of s.toolByCallId.values()) {
+      if (part.messageID !== messageID || (part.state.status !== "pending" && part.state.status !== "running"))
+        continue;
+      const start = part.state.status === "pending" ? now : part.state.time.start;
+      part.state = {
+        status: "error",
+        input: part.state.input ?? {},
+        error: "Not run: the model refused this reply",
+        time: { start, end: now },
+      };
+      this.emitPart(s, part);
+    }
   }
 
   /** The session settled: every held failure, retried or not, ends with its error. */

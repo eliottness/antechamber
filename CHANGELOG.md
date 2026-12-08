@@ -13,8 +13,9 @@ and this project uses [Semantic Versioning](https://semver.org/).
   why it failed and which model retried it ("... OmO switched from anthropic/claude-opus-5-5 to
   anthropic/claude-fable-5-2 and retried."), live and after a reload. Before, the refusal was hidden like a
   same-model retry, and only the fallback model's result was shown.
-- A retry OmO announced but never started (its fallback found no model to switch to) no longer leaves its reply
-  unfinished and the run reported as succeeded.
+- A retry OmO announced but never started (its fallback found no model to switch to, or a compaction it ran first
+  failed) no longer leaves its reply unfinished and the run reported as succeeded.
+- A refused reply that stopped on a tool call no longer leaves that tool card running: OmO never runs it.
 
 ## [2.1.2] - 2026-12-07
 
