@@ -7,6 +7,13 @@ and this project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Fixed
+
+- When OmO retries a refused or failed reply on another model, the transcript now shows the failed reply's error with
+  a line naming the switch ("OmO switched from anthropic/claude-opus-5-5 to anthropic/claude-fable-5-2 and
+  retried."), live and after a reload. Before, the refusal was hidden like a same-model retry, and only the
+  fallback model's result was shown.
+
 ## [2.1.2] - 2026-12-07
 
 ### Fixed

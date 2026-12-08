@@ -92,6 +92,26 @@ export function piStopReason(
   }
 }
 
+/**
+ * A failed reply OmO retried on another model keeps its error, with a line naming the switch: OmO's model fallback
+ * retries a refusal or a provider failure on the next model of its chain (core/retry-fallback/controller.js
+ * `applyCandidate`), and without the error the user sees only how the retry went. Live it comes from
+ * `retry_fallback_applied`, in history from the `model_change` entry with reason `fallback`.
+ */
+export function withModelFallback(
+  stop: Pick<OCAssistantMessage, "finish" | "error">,
+  from: string,
+  to: string,
+): Pick<OCAssistantMessage, "finish" | "error"> {
+  const note = `OmO switched from ${from} to ${to} and retried.`;
+  const error = stop.error ?? { name: "UnknownError", data: { message: "Provider error" } };
+  return {
+    ...stop,
+    finish: "error",
+    error: { ...error, data: { ...error.data, message: `${error.data.message}\n\n${note}` } },
+  };
+}
+
 export function textOf(content: string | Array<Record<string, unknown>> | undefined): string {
   // pi allows plain-string message content (extensions, append_user_message).
   if (typeof content === "string") return content;
@@ -268,6 +288,8 @@ export class PiEventTranslator {
    * completed message's error as "failed to send message", and v2 cannot retract a `session.step.failed`.
    */
   private heldFailures = new WeakMap<OCMessageWithParts["info"], Pick<OCAssistantMessage, "finish" | "error">>();
+  /** Held failures OmO said it retries (`agent_end` `willRetry`), until it says how. */
+  private retriedFailures = new WeakSet<OCMessageWithParts["info"]>();
 
   constructor(private services: PiEventServices) {}
 
@@ -445,6 +467,7 @@ export class PiEventTranslator {
       case "agent_idle":
       case "agent_end":
       case "auto_retry_start":
+      case "retry_fallback_applied":
       case "turn_end":
       case "extension_error":
         this.onLifecycleEvent(s, ev);
@@ -530,8 +553,10 @@ export class PiEventTranslator {
         return;
       case "agent_end":
         if (ev.willRetry === true) {
-          // auto-retry keeps the session busy, and the failed step it retries is not a failure to report.
-          this.completeHeldFailures(s, false);
+          // auto-retry keeps the session busy. A retry on the same model is not a failure to report, but a retry on
+          // another model is (`retry_fallback_applied`): the failed step waits until OmO says which. A step ends once
+          // in v2 (V2EventTranslator `finalizeStep`), so it cannot complete clean first and fail later.
+          this.markRetried(s);
           return;
         }
         if (s.interruptRequested)
@@ -572,7 +597,12 @@ export class PiEventTranslator {
         this.services.emitDiff(s);
         return;
       }
+      case "retry_fallback_applied":
+        if (typeof ev.from === "string" && typeof ev.to === "string") this.completeFallback(s, ev.from, ev.to);
+        return;
       case "auto_retry_start":
+        // A retry on the same model: the failed step is not reported.
+        this.completeHeldFailures(s, false);
         this.setStatus(s, {
           type: "retry",
           attempt: Number(ev.attempt ?? 1),
@@ -1198,14 +1228,35 @@ export class PiEventTranslator {
     this.completeAwaitingTools(s); // the run is over
   }
 
-  /** Complete held errored messages: with their error when the run failed, without it when OmO retries the step. */
+  /**
+   * Complete held errored messages: with their error when the run failed, without it when OmO retries the step on
+   * the same model. A step OmO announced it retries completes without its error unless a model fallback took it.
+   */
   private completeHeldFailures(s: ManagedSession, failed: boolean): void {
     const now = Date.now();
     for (const { info } of s.messages ?? []) {
       const stop = this.heldFailures.get(info);
       if (stop === undefined || info.role !== "assistant") continue;
       this.heldFailures.delete(info);
-      if (failed) Object.assign(info, stop);
+      const retried = this.retriedFailures.delete(info);
+      if (failed && !retried) Object.assign(info, stop);
+      info.time.completed = now;
+      this.services.emit(s.info.directory, { type: "message.updated", properties: { info } });
+    }
+  }
+
+  private markRetried(s: ManagedSession): void {
+    for (const { info } of s.messages ?? []) if (this.heldFailures.has(info)) this.retriedFailures.add(info);
+  }
+
+  /** OmO retries the failed step on another model: the step fails with its error and the switch. */
+  private completeFallback(s: ManagedSession, from: string, to: string): void {
+    const now = Date.now();
+    for (const { info } of s.messages ?? []) {
+      const stop = this.heldFailures.get(info);
+      if (stop === undefined || info.role !== "assistant" || !this.retriedFailures.delete(info)) continue;
+      this.heldFailures.delete(info);
+      Object.assign(info, withModelFallback(stop, from, to));
       info.time.completed = now;
       this.services.emit(s.info.directory, { type: "message.updated", properties: { info } });
     }

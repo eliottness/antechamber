@@ -362,6 +362,24 @@ Successful executions use `session.execution.succeeded`; failed or interrupted
 executions do not later publish a success terminal. These transitions are
 translated in `src/v2.ts`.
 
+A failed step OmO retries is not shown as failed: OmO ends the run with
+`agent_end` `willRetry: true` (senpi 2026.11.23 `core/agent-session.js`
+`_willRetryAfterAgentEnd`), and a retry on the same model reports its own
+outcome. A retry on another model is different: OmO's model fallback answers a
+refusal or a provider failure by switching to the next model of its chain and
+retrying (`core/retry-fallback/controller.js` `applyCandidate`, which emits
+`retry_fallback_applied {from, to, reason}` after the switch). The default chain
+for Claude Opus 5.5 leads to Claude Fable 5.2, so a refused prompt ended as a
+Fable error with no trace of the refusal or the switch (2026-12-08). So the
+translator holds a failed step through `agent_end` `willRetry` until OmO says
+how it retries: `auto_retry_start` or the retry's next step completes it
+without its error, `retry_fallback_applied` fails it with its error plus "OmO
+switched from <from> to <to> and retried." A v2 step ends once
+(`finalizeStep`), so it cannot end clean first and fail later. History reads
+the same switch from the `model_change` entry OmO stores with `reason:
+"fallback"` and `originalProvider`/`originalModelId`, and gives the failed reply
+before it the same line.
+
 When the RPC process exits during a turn, the adapter finalizes streaming text,
 reasoning, and tool parts before publishing the session error and idle status.
 This prevents cards from remaining in a running state after process exit

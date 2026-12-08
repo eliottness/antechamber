@@ -16,7 +16,14 @@ import { contextMessageID } from "./prompt-parts.js";
 import { bindMessageEntries, type Entries, type TreeEntry } from "./session-tree.js";
 import { evalAgentSession, taskParts, updateTaskParts, taskCompletions } from "./subagents.js";
 import { shellTitle, shellUserMessage } from "./session-commands.js";
-import { compactionMessages, piModelId, piStopReason, textOf, type PiUsage } from "./pi-event-translation.js";
+import {
+  compactionMessages,
+  piModelId,
+  piStopReason,
+  textOf,
+  withModelFallback,
+  type PiUsage,
+} from "./pi-event-translation.js";
 import {
   backgroundID,
   backgroundMessage,
@@ -38,6 +45,10 @@ interface PiFileEntry {
   timestamp?: string | number;
   provider?: string;
   modelId?: string;
+  /** `model_change` entries: `fallback` when OmO's model fallback switched away from the original model */
+  reason?: string;
+  originalProvider?: string;
+  originalModelId?: string;
   /** `thinking_level_change` entries */
   thinkingLevel?: string;
   message?: PiFileMessage;
@@ -232,6 +243,15 @@ export function parsePiSessionText(s: ManagedSession, agentName: string, raw: st
     lastAt = Math.max(lastAt, entryTime(e));
     if (e.type === "model_change" && typeof e.provider === "string" && typeof e.modelId === "string") {
       currentModel = { providerID: e.provider, modelID: e.modelId };
+      // OmO retries the reply that just failed on the new model: that reply keeps its error and names the switch.
+      if (e.reason === "fallback" && typeof e.originalProvider === "string" && typeof e.originalModelId === "string") {
+        const failed = out.at(-1)?.info;
+        if (failed?.role === "assistant" && failed.finish === "error")
+          Object.assign(
+            failed,
+            withModelFallback(failed, `${e.originalProvider}/${e.originalModelId}`, `${e.provider}/${e.modelId}`),
+          );
+      }
       continue;
     }
     if (e.type === "thinking_level_change" && typeof e.thinkingLevel === "string") {
