@@ -885,12 +885,11 @@ export class PiEventTranslator {
           delete s.heldCompactionEnd;
           return;
         }
-        // An auto-compaction can fall between steps; its summary is a new step. A step ends once, so a failure OmO
-        // said it retries ends here, before OmO decides: OmO compacts first and may then not retry
-        // (core/agent-session.js `_runPrePromptCompaction`). Only the compaction answering an overflow error is that
-        // failure's retry (`_getAutoCompactionReason`), so its failed attempt stays hidden.
-        if (ev.reason !== "overflow") for (const { info } of s.messages ?? []) this.retriedFailures.delete(info);
-        this.completeAwaitingTools(s);
+        // An auto-compaction can fall between steps; its summary is a new step. A failure OmO said it retries stays
+        // held: OmO compacts before it decides (core/agent-session.js `_runPrePromptCompaction`), and the retry, a
+        // fallback or the session settling says how it ends. v2 announces no summary row as a step, so its step can
+        // stay open across the compaction.
+        this.completeAwaitingTools(s, true);
         s.compactionID ??= id("msg");
         s.compactionReason = typeof ev.reason === "string" ? ev.reason : "manual";
         this.services.emit(s.info.directory, {
@@ -1293,13 +1292,14 @@ export class PiEventTranslator {
 
   /**
    * Complete held errored messages: with their error when the run failed, without it when OmO retries the step on
-   * the same model. A step OmO announced it retries completes without its error unless a model fallback took it.
+   * the same model. A step OmO announced it retries completes without its error unless a model fallback took it, and
+   * `holdRetried` leaves it held.
    */
-  private completeHeldFailures(s: ManagedSession, failed: boolean): void {
+  private completeHeldFailures(s: ManagedSession, failed: boolean, holdRetried = false): void {
     const now = Date.now();
     for (const { info } of s.messages ?? []) {
       const stop = this.heldFailures.get(info);
-      if (stop === undefined || info.role !== "assistant") continue;
+      if (stop === undefined || info.role !== "assistant" || (holdRetried && this.retriedFailures.has(info))) continue;
       this.heldFailures.delete(info);
       const retried = this.retriedFailures.delete(info);
       if (failed && !retried) Object.assign(info, stop);
@@ -1365,8 +1365,8 @@ export class PiEventTranslator {
   }
 
   /** Complete every ended message of this session still waiting on its tools. */
-  private completeAwaitingTools(s: ManagedSession): void {
-    this.completeHeldFailures(s, true);
+  private completeAwaitingTools(s: ManagedSession, holdRetried = false): void {
+    this.completeHeldFailures(s, true, holdRetried);
     const now = Date.now();
     for (const { info } of s.messages ?? []) {
       if (!this.awaitingTools.has(info) || info.role !== "assistant") continue;

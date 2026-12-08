@@ -191,11 +191,13 @@ const retryOn = (to?: string) => [
 
 test("a failure OmO compacts before retrying ends failed, and a fallback after it still names it", (t) => {
   // The compaction fails, so OmO never retries: the run failed.
-  const blocked = replaySession(t);
-  blocked.feed(...compactedRetry("threshold", false, [{ type: "agent_idle" }]));
-  assert.ok(blocked.frames.includes("session.step.failed"), blocked.frames.join(","));
-  assert.ok(blocked.frames.includes("session.execution.failed"), blocked.frames.join(","));
-  assert.ok(!blocked.frames.includes("session.execution.succeeded"), blocked.frames.join(","));
+  for (const reason of ["threshold", "overflow"]) {
+    const blocked = replaySession(t);
+    blocked.feed(...compactedRetry(reason, false, [{ type: "agent_idle" }]));
+    assert.ok(blocked.frames.includes("session.step.failed"), `${reason}: ${blocked.frames.join(",")}`);
+    assert.ok(blocked.frames.includes("session.execution.failed"), `${reason}: ${blocked.frames.join(",")}`);
+    assert.ok(!blocked.frames.includes("session.execution.succeeded"), `${reason}: ${blocked.frames.join(",")}`);
+  }
   // The compaction succeeds and OmO falls back: the reply failed once, then the row and the retry.
   const switched = replaySession(t);
   switched.feed(...compactedRetry("threshold", true, retryOn("b/y")));
@@ -205,11 +207,18 @@ test("a failure OmO compacts before retrying ends failed, and a fallback after i
   assert.ok(switched.frames.includes("session.execution.succeeded"), switched.frames.join(","));
 });
 
-test("a failure the overflow compaction answers stays hidden while the retry runs", (t) => {
-  const { frames, feed } = replaySession(t);
-  feed(...compactedRetry("overflow", true, retryOn()));
-  assert.ok(!frames.includes("session.step.failed"), frames.join(","));
-  assert.ok(frames.includes("session.execution.succeeded"), frames.join(","));
+// A retry on the same model after the compaction OmO ran first is still a same-model retry.
+test("a failure OmO retries on the same model after a compaction stays hidden", (t) => {
+  for (const reason of ["threshold", "overflow"]) {
+    const { events, frames, feed } = replaySession(t);
+    feed(...compactedRetry(reason, true, retryOn()));
+    assert.ok(!frames.includes("session.step.failed"), `${reason}: ${frames.join(",")}`);
+    assert.ok(frames.includes("session.execution.succeeded"), `${reason}: ${frames.join(",")}`);
+    const failed = events.filter(
+      (event) => event.type === "message.updated" && "error" in event.properties.info && event.properties.info.error,
+    );
+    assert.deepEqual(failed, [], reason);
+  }
 });
 
 // A rung that only changes the thinking level stays on the model (core/retry-fallback/candidates.js).

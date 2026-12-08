@@ -370,10 +370,10 @@ outcome. The translator holds the failed step until OmO says how it retries:
 and if the session settles first (`agent_idle`; a fallback that found no model
 emits `retry_fallback_exhausted` and nothing else) it ends failed. A v2 step
 ends once (`finalizeStep`), so it cannot end clean first and fail later. OmO
-can compact before it decides whether to retry (`_runPrePromptCompaction`), and
-the step must end before the compaction's, so a compaction ends it failed too,
-except the `overflow` compaction answering that failure, which is its retry
-(`_getAutoCompactionReason`): that failed attempt stays hidden.
+can compact before it decides whether to retry (`_runPrePromptCompaction`), so
+a compaction leaves the failed step held, and a same-model retry after it stays
+hidden like one without; v2 announces no summary row as a step, so the held
+step stays open across the compaction.
 
 OmO's model fallback is the other kind of retry: it answers a refusal or a
 provider failure by switching to the next model of its chain and retrying
