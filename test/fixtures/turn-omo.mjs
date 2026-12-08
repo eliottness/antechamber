@@ -100,6 +100,7 @@ const start = (cmd) => {
       model: "claude-opus-5-5",
       timestamp: 1100,
       stopReason: "error",
+      stopDetails: { type: "refusal" },
       errorMessage: "Cyber safeguards flagged this message.",
     };
     send({ type: "message_start", message: refused, clientMessageId: cmd.clientMessageId });
@@ -122,6 +123,8 @@ const start = (cmd) => {
       chainKey: "anthropic/claude-opus-5-5",
       reason: "refusal",
     });
+    // The retry handler announces the retry after the switch (core/agent-session.js `_handleRetryableError`).
+    send({ type: "auto_retry_start", attempt: 1, maxAttempts: 1, delayMs: 0, errorMessage: refused.errorMessage });
     send({ type: "agent_start" });
     const retried = {
       role: "assistant",

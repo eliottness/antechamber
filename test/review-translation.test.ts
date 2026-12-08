@@ -76,6 +76,111 @@ test("a retried provider error keeps its tool-call message completed, so v2 repo
   assert.ok(!frames.includes("session.execution.failed"), frames.join(","));
 });
 
+// OmO can announce a retry and then find no model to switch to (core/agent-session.js `_emitFallbackExhausted`): no
+// further agent_end or auto_retry_start comes before the session settles.
+test("a retry OmO announced but never started leaves its step failed", (t) => {
+  const { events, frames, feed } = replaySession(t);
+  feed(
+    { type: "agent_start" },
+    assistantStart,
+    {
+      type: "message_end",
+      message: { role: "assistant", stopReason: "error", errorMessage: "weekly usage limit reached" },
+    },
+    { type: "agent_end", willRetry: true },
+    {
+      type: "retry_fallback_exhausted",
+      chainKey: "anthropic/claude-opus-5-5",
+      errorMessage: "weekly usage limit reached",
+    },
+    { type: "agent_idle" },
+  );
+  const last = events.findLast((event) => event.type === "message.updated");
+  assert.ok(last?.type === "message.updated" && last.properties.info.role === "assistant");
+  assert.equal(last.properties.info.error?.data.message, "weekly usage limit reached");
+  assert.ok(last.properties.info.time.completed !== undefined);
+  assert.ok(frames.includes("session.step.failed") && frames.includes("session.execution.failed"), frames.join(","));
+  assert.ok(!frames.includes("session.execution.succeeded"), frames.join(","));
+});
+
+/** The row a model fallback adds after the reply it retried. */
+function fallbackRows(events: readonly (OCEvent | TodoUpdated)[]): string[] {
+  return events.flatMap((event) =>
+    event.type === "message.part.updated" &&
+    event.properties.part.type === "text" &&
+    event.properties.part.messageID.startsWith("msg_fallback_")
+      ? [event.properties.part.text]
+      : [],
+  );
+}
+
+const switchTo = (failed: Record<string, unknown>, from: string, to: string) => [
+  { type: "agent_start" },
+  assistantStart,
+  { type: "message_end", message: { role: "assistant", ...failed } },
+  { type: "agent_end", willRetry: true },
+  { type: "retry_fallback_applied", from, to, chainKey: from, reason: "refusal" },
+  { type: "auto_retry_start", attempt: 1, delayMs: 0, errorMessage: "retrying" },
+  { type: "agent_start" },
+  assistantStart,
+  assistantEnd("stop"),
+  { type: "agent_end" },
+  { type: "agent_idle" },
+];
+
+// Not every reply OmO retries ends in error (pi-agent-core assistant-terminal-state.js `shouldTerminateAssistantTurn`).
+test("a provider timeout or a refusal stopped on a tool call names its fallback too", (t) => {
+  const timeout = replaySession(t);
+  timeout.feed(
+    ...switchTo({ stopReason: "aborted", abortSource: "provider", errorMessage: "transport timeout" }, "a/x", "b/y"),
+  );
+  assert.deepEqual(fallbackRows(timeout.events), ["transport timeout\n\nOmO switched from a/x to b/y and retried."]);
+  const refused = replaySession(t);
+  refused.feed(...switchTo({ stopReason: "toolUse", stopDetails: { type: "refusal" } }, "a/x", "b/y"));
+  assert.deepEqual(fallbackRows(refused.events), [
+    "The model declined this request.\n\nOmO switched from a/x to b/y and retried.",
+  ]);
+  // A user's Stop is not a failure OmO retries.
+  const stopped = replaySession(t);
+  stopped.feed(...switchTo({ stopReason: "aborted", errorMessage: "Cancelled" }, "a/x", "b/y"));
+  assert.deepEqual(fallbackRows(stopped.events), []);
+});
+
+// OmO can compact before it picks the fallback (core/agent-session.js `_runPrePromptCompaction`), which closes the
+// failed step first; the switch still names that reply.
+test("a fallback after a compaction still names the reply it retried", (t) => {
+  const { events, feed } = replaySession(t);
+  const [start, began, failed, retrying, ...rest] = switchTo(
+    { stopReason: "error", errorMessage: "overloaded" },
+    "a/x",
+    "b/y",
+  );
+  feed(
+    start ?? {},
+    began ?? {},
+    failed ?? {},
+    retrying ?? {},
+    { type: "compaction_start", reason: "overflow" },
+    {
+      type: "compaction_end",
+      reason: "overflow",
+      result: { summary: "Earlier work", firstKeptEntryId: "e0", tokensBefore: 10 },
+      aborted: false,
+      willRetry: false,
+    },
+    ...rest,
+  );
+  assert.deepEqual(fallbackRows(events), ["overloaded\n\nOmO switched from a/x to b/y and retried."]);
+});
+
+// A rung that only changes the thinking level stays on the model (core/retry-fallback/candidates.js).
+test("a fallback that keeps the model is a same-model retry", (t) => {
+  const { events, frames, feed } = replaySession(t);
+  feed(...switchTo({ stopReason: "error", errorMessage: "overloaded" }, "a/x", "a/x"));
+  assert.deepEqual(fallbackRows(events), []);
+  assert.ok(!frames.includes("session.step.failed"), frames.join(","));
+});
+
 test("a provider error OmO retries is never shown as a failed message or step", (t) => {
   const { events, frames, feed } = replaySession(t);
   const rejected = {

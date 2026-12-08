@@ -365,20 +365,33 @@ translated in `src/v2.ts`.
 A failed step OmO retries is not shown as failed: OmO ends the run with
 `agent_end` `willRetry: true` (senpi 2026.11.23 `core/agent-session.js`
 `_willRetryAfterAgentEnd`), and a retry on the same model reports its own
-outcome. A retry on another model is different: OmO's model fallback answers a
-refusal or a provider failure by switching to the next model of its chain and
-retrying (`core/retry-fallback/controller.js` `applyCandidate`, which emits
-`retry_fallback_applied {from, to, reason}` after the switch). The default chain
-for Claude Opus 5.5 leads to Claude Fable 5.2, so a refused prompt ended as a
-Fable error with no trace of the refusal or the switch (2026-12-08). So the
-translator holds a failed step through `agent_end` `willRetry` until OmO says
-how it retries: `auto_retry_start` or the retry's next step completes it
-without its error, `retry_fallback_applied` fails it with its error plus "OmO
-switched from <from> to <to> and retried." A v2 step ends once
-(`finalizeStep`), so it cannot end clean first and fail later. History reads
-the same switch from the `model_change` entry OmO stores with `reason:
-"fallback"` and `originalProvider`/`originalModelId`, and gives the failed reply
-before it the same line.
+outcome. The translator holds the failed step until OmO says how it retries:
+`auto_retry_start` or the retry's next step completes it without its error,
+and if the session settles first (`agent_idle`; a fallback that found no model
+emits `retry_fallback_exhausted` and nothing else) it ends failed. A v2 step
+ends once (`finalizeStep`), so it cannot end clean first and fail later.
+
+OmO's model fallback is the other kind of retry: it answers a refusal or a
+provider failure by switching to the next model of its chain and retrying
+(`core/retry-fallback/controller.js` `applyCandidate`, which emits
+`retry_fallback_applied {from, to, reason}` after the switch and before the
+retry). The shipped chain for Claude Opus 5.5 leads to Claude Fable 5.2
+(`core/retry-fallback/settings.js`), so a refused prompt ended as a Fable error
+with no trace of the refusal or the switch (2026-12-08). OpenChamber 2.9 shows
+no error on a reply another reply follows (`components/chat/ChatMessage.tsx`
+`isFollowedByAssistant`), so the failed step ends failed and a row follows it
+(`msg_fallback_<failed id>`, one text part): the failure and "OmO switched from
+<from> to <to> and retried." A failure here is what OmO retries
+(`shouldTerminateAssistantTurn`): an error, an abort the provider caused
+(`abortSource: "provider"`), or a refusal (`stopDetails.type`), not a user's
+Stop. A rung that only changes the thinking level keeps the model and is a
+same-model retry. History rebuilds the row from the `model_change` entry OmO
+stores with `reason: "fallback"` and `originalProvider`/`originalModelId`,
+after that turn's failed reply, past rows such as a compaction OmO made for the
+switch; a switch before a prompt (`duringTurn: false`) names no reply. The row
+keeps its id across a restart and is never bound to a native entry
+(`bindOrdinaryEntry`). Its failure text is what OmO reported: live, OmO can
+reword an account limit it stores in the provider's words.
 
 When the RPC process exits during a turn, the adapter finalizes streaming text,
 reasoning, and tool parts before publishing the session error and idle status.

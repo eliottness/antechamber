@@ -6,6 +6,10 @@ import type { OCPromptPart } from "./types.js";
 import { contextMessageID, nativePromptInput } from "./prompt-parts.js";
 import { backgroundResult } from "./background-results.js";
 
+/** Ids of the rows a model fallback adds after the reply it retried (pi-event-translation.ts `fallbackNotice`); they
+ * are no native reply, so binding skips them. */
+export const FALLBACK_NOTICE_PREFIX = "msg_fallback_";
+
 export interface SessionTreeState {
   messageEntries: Record<string, string>;
   /** Published part identities in native content order, keyed by durable message identity. */
@@ -275,6 +279,7 @@ function bindOrdinaryEntry(
       position >= cursor &&
       !s.localMessageIds?.has(message.info.id) &&
       !message.info.id.startsWith("msg_background_") &&
+      !message.info.id.startsWith(FALLBACK_NOTICE_PREFIX) &&
       !(message.info.role === "assistant" && message.info.summary) &&
       !message.parts.some((part) => part.type === "compaction") &&
       s.tree.messageEntries[message.info.id] === undefined &&
