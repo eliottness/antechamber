@@ -7,6 +7,11 @@ and this project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Fixed
+
+- Retrying a failed weekly OmO bump now reruns the failed CI checks instead of reading the old failure. Automatic
+  bumps stop before shipping if npm’s `latest` tag has moved since the tested version was selected.
+
 ## [2.1.3] - 2026-12-08
 
 ### Fixed

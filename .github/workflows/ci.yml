@@ -3,6 +3,12 @@ name: CI
 on:
   push:
   pull_request:
+  workflow_call:
+    inputs:
+      sha:
+        description: Exact bump commit to test instead of the caller's ref
+        required: true
+        type: string
 
 jobs:
   # The published CLI runs on Bun; development tooling (tsc, tsx tests, esbuild) stays on Node.
@@ -14,6 +20,8 @@ jobs:
         bun: [1.4.x, latest]
     steps:
       - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.sha }}
       - uses: actions/setup-node@v7
         with:
           node-version: 24.x
@@ -60,6 +68,8 @@ jobs:
         node: [22.x, 24.x]
     steps:
       - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.sha }}
       - uses: actions/setup-node@v7
         with:
           node-version: ${{ matrix.node }}
@@ -97,6 +107,8 @@ jobs:
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.sha }}
       - uses: actions/setup-node@v7
         with:
           node-version: 24.x

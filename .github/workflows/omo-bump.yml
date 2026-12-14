@@ -1,7 +1,7 @@
 name: OmO bump
 
 # Weekly: move the omo-ai pin to the latest release and prove it against the latest OpenChamber. The bump commit is
-# pushed to its own branch, omo-bump/<version>-<run>, which runs CI on it, and is checked end to end here. When
+# pushed to its own branch, omo-bump/<version>-<run>, then tested by the CI matrix and end to end here. When
 # everything passes that exact commit is pushed to main with the release deploy key, and that push releases it
 # (release.yml). When anything fails the run fails and the branch stays; no later run touches it. A run started on any
 # other branch is a dry run on omo-bump-dry-run/<version>-<run>: it checks the bump, then deletes that branch instead
@@ -25,6 +25,9 @@ concurrency:
 jobs:
   prepare:
     runs-on: ubuntu-latest
+    # Push with GITHUB_TOKEN so the branch does not trigger a second copy of CI.
+    permissions:
+      contents: write
     outputs:
       from: ${{ steps.bump.outputs.from }}
       to: ${{ steps.bump.outputs.to }}
@@ -34,8 +37,6 @@ jobs:
       - uses: actions/checkout@v7
         with:
           ref: ${{ github.ref }}
-          # The deploy key's pushes start workflows (CI on the branch); GITHUB_TOKEN pushes start none.
-          ssh-key: ${{ secrets.RELEASE_DEPLOY_KEY }}
       - uses: actions/setup-node@v7
         with:
           node-version: 24.x
@@ -68,30 +69,14 @@ jobs:
         env:
           VERSION: ${{ inputs.version }}
 
-  # The branch push runs the full CI matrix (Linux, macOS, Bun); wait for its verdict rather than duplicate it.
+  # Keep the matrix in this run: Re-run failed jobs must retry the failed checks on the tested SHA,
+  # not wait again for a separate push workflow that has already failed.
   ci:
     needs: prepare
     if: needs.prepare.outputs.to != ''
-    runs-on: ubuntu-latest
-    timeout-minutes: 90
-    permissions:
-      actions: read
-    steps:
-      - name: Wait for CI on the bump commit
-        run: |
-          id=""
-          for _ in $(seq 1 60); do
-            id="$(gh run list -R "$GITHUB_REPOSITORY" --workflow ci.yml --commit "$SHA" --event push \
-              --json databaseId --jq '.[0].databaseId // empty')"
-            [ -n "$id" ] && break
-            sleep 10
-          done
-          test -n "$id" || { echo "CI never started for $SHA"; exit 1; }
-          echo "CI: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$id"
-          gh run watch "$id" -R "$GITHUB_REPOSITORY" --exit-status --interval 30 > /dev/null
-        env:
-          GH_TOKEN: ${{ github.token }}
-          SHA: ${{ needs.prepare.outputs.sha }}
+    uses: ./.github/workflows/ci.yml
+    with:
+      sha: ${{ needs.prepare.outputs.sha }}
 
   e2e:
     needs: prepare
@@ -116,22 +101,30 @@ jobs:
         run: scripts/ci/openchamber-e2e.sh
 
   ship:
+    permissions:
+      contents: write
     needs: [prepare, ci, e2e]
     if: needs.prepare.outputs.to != ''
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
         with:
-          ref: main
+          ref: ${{ needs.prepare.outputs.sha }}
           fetch-depth: 0
-          ssh-key: ${{ secrets.RELEASE_DEPLOY_KEY }}
+          ssh-key: ${{ github.ref == 'refs/heads/main' && secrets.RELEASE_DEPLOY_KEY || '' }}
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24.x
+      - name: Verify the tested pin is still the requested version or npm latest
+        run: node scripts/omo-bump.ts --check "$VERSION"
+        env:
+          VERSION: ${{ inputs.version }}
       # Only the exact commit CI and the end-to-end run tested ships, and the branch is deleted only while it still
       # points there: a commit pushed to it after the bump stays, untested and unshipped.
       - name: Ship the tested commit, or delete the branch after a dry run
         run: |
-          git fetch -q origin "$SHA"
           if [ "$GITHUB_REF" = refs/heads/main ]; then
-            if ! git merge -q --ff-only "$SHA"; then
+            if ! git merge-base --is-ancestor origin/main HEAD; then
               echo "::warning::main moved during the bump; run OmO bump again to retest on the new main"
               exit 0
             fi
