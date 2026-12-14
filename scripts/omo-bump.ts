@@ -1,9 +1,10 @@
 // Moves the omo-ai pin to the latest release (or the version given): package.json and package-lock.json through
 // `npm install --save-exact`, plus a "### Changed" note under [Unreleased] in CHANGELOG.md. It does not commit; the
-// OmO bump workflow does that once every check passes.
+// OmO bump workflow commits it on a temporary branch for testing.
 //
 // usage: tsx scripts/omo-bump.ts [version]
-// prints "<from> <to>" on stdout when the pin moved, and nothing when it is already at that version.
+// --check [version] verifies the tested pin before shipping, without changing any files.
+// Otherwise prints "<from> <to>" on stdout when the pin moved, and nothing when it is already at that version.
 import { execFileSync } from "node:child_process";
 import { readFileSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
@@ -38,9 +39,11 @@ function main(argv: readonly string[]): void {
   const pkg = JSON.parse(readFileSync(join(root, "package.json"), "utf8")) as { dependencies: Record<string, string> };
   const from = pkg.dependencies["omo-ai"];
   if (from === undefined) throw new Error("package.json does not depend on omo-ai");
-  const to = argv[0] || npm(root, ["view", "omo-ai", "version"]);
+  const check = argv[0] === "--check";
+  const to = argv[check ? 1 : 0] || npm(root, ["view", "omo-ai@latest", "version", "--prefer-online"]);
   if (!VERSION.test(to)) throw new Error(`not a plain X.Y.Z omo-ai version: ${to}`);
   if (to === from) return;
+  if (check) throw new Error(`tested ${from}, but the target is now ${to}; start a new OmO bump run`);
 
   // OmO's postinstall prepares its engine; the launcher's install runs it, the pin update does not need it.
   npm(root, ["install", "--save-exact", "--ignore-scripts", "--no-audit", "--no-fund", `omo-ai@${to}`]);
