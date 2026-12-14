@@ -7,6 +7,10 @@ and this project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Changed
+
+- OmO 5.1.111 (engine senpi 2026.12.13), up from 5.1.89.
+
 ### Fixed
 
 - Retrying a failed weekly OmO bump now reruns the failed CI checks instead of reading the old failure. Automatic
