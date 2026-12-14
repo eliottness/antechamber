@@ -7,6 +7,8 @@ and this project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [2.1.4] - 2026-12-14
+
 ### Changed
 
 - OmO 5.1.111 (engine senpi 2026.12.13), up from 5.1.89.
