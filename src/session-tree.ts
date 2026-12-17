@@ -87,7 +87,11 @@ export function durableShellTree(tree: SessionTreeState): SessionTreeState {
   };
 }
 
-export async function getEntries(pi: PiRpcClient, signal?: AbortSignal): Promise<Entries> {
+/**
+ * A read: it runs after every admitted steer, mid-turn, so by default a missing answer fails only the caller. A caller
+ * starting the agent passes `stopOnTimeout`, because a fresh agent that does not answer is hung.
+ */
+export async function getEntries(pi: PiRpcClient, signal?: AbortSignal, stopOnTimeout = false): Promise<Entries> {
   const path = pi.sessionFile;
   const disk =
     path !== undefined && (statSync(path, { throwIfNoEntry: false })?.size ?? 0) >= INLINE_TREE_BYTES
@@ -99,6 +103,8 @@ export async function getEntries(pi: PiRpcClient, signal?: AbortSignal): Promise
       { type: "get_entries", ...(since === undefined ? {} : { since }) },
       RPC_COMMAND_TIMEOUT_MS,
       signal,
+      undefined,
+      stopOnTimeout,
     );
     // Another client may have appended entries the live runtime has not loaded.
     if (!response.success && response.errorCode === "not_found" && since !== undefined) continue;
@@ -114,6 +120,7 @@ export async function getEntries(pi: PiRpcClient, signal?: AbortSignal): Promise
             unverifiedPrefix: true,
           },
       signal,
+      stopOnTimeout,
     );
   }
 }
@@ -123,12 +130,23 @@ export async function getEntries(pi: PiRpcClient, signal?: AbortSignal): Promise
  * session-worker.js), so an entry appended meanwhile, such as pi-rules.scan reacting to a navigation, can be the
  * leaf without being listed. It is committed by then, so reading past the last listed entry returns it.
  */
-async function catchUpToLeaf(pi: PiRpcClient, tree: Entries, signal?: AbortSignal): Promise<Entries> {
+async function catchUpToLeaf(
+  pi: PiRpcClient,
+  tree: Entries,
+  signal: AbortSignal | undefined,
+  stopOnTimeout: boolean,
+): Promise<Entries> {
   for (let attempt = 0; attempt < 3; attempt++) {
     const since = tree.entries.at(-1)?.id;
     if (tree.leafId === null || since === undefined || tree.entries.some((entry) => entry.id === tree.leafId))
       return tree;
-    const response = await pi.command<Entries>({ type: "get_entries", since }, RPC_COMMAND_TIMEOUT_MS, signal);
+    const response = await pi.command<Entries>(
+      { type: "get_entries", since },
+      RPC_COMMAND_TIMEOUT_MS,
+      signal,
+      undefined,
+      stopOnTimeout,
+    );
     if (!response.success || !response.data)
       throw new SessionTreeError(response.error ?? "OmO returned no session entries");
     tree = { ...tree, entries: [...tree.entries, ...response.data.entries], leafId: response.data.leafId };

@@ -39,11 +39,6 @@ export class SessionModels {
     if (!res.success) throw new Error(res.error ?? `pi refused model ${ref.providerID}/${ref.modelID}`);
     // set_model may clamp thinking to the new model's supported range.
     delete s.thinkingLevel;
-    if (ref.variant !== undefined) {
-      const state = await pi.probe<{ thinkingLevel?: string }>({ type: "get_state" });
-      if (!state.success || !state.data) throw new Error(state.error ?? "pi returned no state after model switch");
-      if (state.data.thinkingLevel !== undefined) s.thinkingLevel = state.data.thinkingLevel;
-    }
     // pi's response is the authority, not the request: it echoes the resolved
     // Model, including `responseModel` when the provider named a concrete one.
     const data = res.data;
@@ -56,7 +51,13 @@ export class SessionModels {
             ? data.id
             : ref.modelID,
     };
+    // Adopt the switch before the read below, which can go unanswered mid-turn: OmO runs the new model either way.
     this.applyPiModel(s, resolved.providerID, resolved.modelID);
+    if (ref.variant !== undefined) {
+      const state = await pi.probe<{ thinkingLevel?: string }>({ type: "get_state" });
+      if (!state.success || !state.data) throw new Error(state.error ?? "pi returned no state after model switch");
+      if (state.data.thinkingLevel !== undefined) s.thinkingLevel = state.data.thinkingLevel;
+    }
     await setThinkingLevel(s, pi, ref.variant);
     syncRecordVariant(s);
     return resolved;

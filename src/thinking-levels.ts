@@ -40,12 +40,22 @@ export async function setThinkingLevel(
   state: ThinkingState,
   pi: PiRpcClient,
   level: string | undefined,
+  stopOnTimeout = false,
 ): Promise<void> {
   if (level === undefined || state.thinkingLevel === level) return;
   const response = await pi.command({ type: "set_thinking_level", level });
   if (!response.success) throw new Error(response.error ?? `pi refused thinking level ${level}`);
-  // A picker change can land mid-turn: a read that goes unanswered fails this request, not the turn.
-  const current = await pi.probe<{ thinkingLevel: string }>({ type: "get_state" });
+  // The level changed; until the read below says to what, nothing is cached, so the next selection is sent again.
+  delete state.thinkingLevel;
+  // A picker change can land mid-turn: unless the caller is starting the agent, a read that goes unanswered fails
+  // this request, not the turn.
+  const current = await pi.command<{ thinkingLevel: string }>(
+    { type: "get_state" },
+    undefined,
+    undefined,
+    undefined,
+    stopOnTimeout,
+  );
   if (!current.success || !current.data) throw new Error(current.error ?? "pi returned no thinking state");
   state.thinkingLevel = current.data.thinkingLevel;
   if (state.thinkingLevel !== level)

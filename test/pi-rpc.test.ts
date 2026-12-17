@@ -10,7 +10,8 @@ import { COMPACT_RPC_TIMEOUT_MS, PiRpcClient, PiStoppedError, RPC_COMMAND_TIMEOU
 import { getCommands } from "../src/session-commands.js";
 import { SessionModels } from "../src/session-models.js";
 import type { ManagedSession } from "../src/sessions.js";
-import { setThinkingLevel } from "../src/thinking-levels.js";
+import { setThinkingLevel, type ThinkingState } from "../src/thinking-levels.js";
+import { getEntries } from "../src/session-tree.js";
 import { WorkStatusBridge } from "../src/work-status.js";
 
 function transport(t: TestContext) {
@@ -400,18 +401,22 @@ test("OmO Work's eval_cells poll timing out leaves the agent running", async (t)
 
 // OmO classes these reads `observe` (senpi 2026.12.16-10 dist/modes/rpc/method-classes.d.ts) and answers get_state
 // synchronously, yet a running turn's agent once left get_state, and once get_available_models, unanswered for a
-// minute. A read that goes unanswered fails its request; the turn keeps running.
+// minute. A read that goes unanswered fails its request; the turn keeps running, and what OmO already applied is
+// not cached as unchanged, so the next selection is sent again.
 const liveReads: ReadonlyArray<{
   name: string;
   silent: string;
   answers: Record<string, unknown>;
-  read: (pi: PiRpcClient) => Promise<unknown>;
+  read: (pi: PiRpcClient) => { done: Promise<unknown>; after?: () => void };
 }> = [
   {
     name: "the applied thinking level after a picker change",
     silent: "get_state",
     answers: { set_thinking_level: undefined },
-    read: (pi) => setThinkingLevel({ thinkingLevel: "low" }, pi, "high"),
+    read: (pi) => {
+      const state: ThinkingState = { thinkingLevel: "low" };
+      return { done: setThinkingLevel(state, pi, "high"), after: () => assert.equal(state.thinkingLevel, undefined) };
+    },
   },
   {
     name: "the thinking level after a model switch",
@@ -423,22 +428,35 @@ const liveReads: ReadonlyArray<{
         info: { id: "ses_switch", directory: process.cwd() },
         pi,
         model: { providerID: "fake", modelID: "previous" },
+        thinkingLevel: "low",
         initializing: true,
       } as unknown as ManagedSession;
-      return models.setModelLive(s, { providerID: "fake", modelID: "next", variant: "high" });
+      return {
+        done: models.setModelLive(s, { providerID: "fake", modelID: "next", variant: "high" }),
+        after: () => {
+          assert.deepEqual(s.model, { providerID: "fake", modelID: "next" });
+          assert.equal(s.thinkingLevel, undefined);
+        },
+      };
     },
   },
   {
     name: "the catalog's live refresh",
     silent: "get_available_models",
     answers: {},
-    read: (pi) => loadCatalog(process.cwd(), pi, { providers: [], defaults: {} }),
+    read: (pi) => ({ done: loadCatalog(process.cwd(), pi, { providers: [], defaults: {} }) }),
   },
   {
     name: "the command list's live refresh",
     silent: "get_commands",
     answers: {},
-    read: (pi) => getCommands(`${process.cwd()}/live-commands-read`, pi, true),
+    read: (pi) => ({ done: getCommands(`${process.cwd()}/live-commands-read`, pi, true) }),
+  },
+  {
+    name: "the tree read after an admitted steer",
+    silent: "get_entries",
+    answers: {},
+    read: (pi) => ({ done: getEntries(pi) }),
   },
 ];
 
@@ -458,14 +476,16 @@ for (const { name, silent, answers, read } of liveReads)
     };
     stdin.on("data", respond);
     stdout.write('{"type":"agent_start"}\n');
+    const { done, after } = read(pi);
     const rejected = assert.rejects(
-      read(pi),
+      done,
       (error: unknown) => !(error instanceof PiStoppedError) && /timed out after/.test(String(error)),
     );
     await unanswered.promise;
     t.mock.timers.tick(RPC_COMMAND_TIMEOUT_MS);
     await rejected;
     assert.equal(pi.stopReason, undefined);
+    after?.();
     stdin.off("data", respond);
     await answersNextCommand(pi, stdin, stdout);
   });

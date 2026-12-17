@@ -76,8 +76,9 @@ export class SessionRevival {
       // Restore selection before publishing a runtime that prompts can use.
       const thinking: ThinkingState =
         state.data.thinkingLevel === undefined ? {} : { thinkingLevel: state.data.thinkingLevel };
-      await setThinkingLevel(thinking, pi, s.thinkingLevel);
-      let tree = await getEntries(pi);
+      // Startup reads: an agent that does not answer them is hung, so their timeout stops it.
+      await setThinkingLevel(thinking, pi, s.thinkingLevel, true);
+      let tree = await getEntries(pi, undefined, true);
       const saved = s.tree.leafId;
       // Resume hooks can already be streaming on this branch. Navigating back would
       // discard their progress, and OmO rejects even a no-op navigation while streaming.
@@ -87,7 +88,7 @@ export class SessionRevival {
         (s.tree.revert || resumedLeaf !== saved || !branchEntries(tree).some((entry) => entry.id === saved))
       ) {
         const leaf = await navigate(pi, saved);
-        tree = await getEntries(pi);
+        tree = await getEntries(pi, undefined, true);
         if (!restoredLeaf(tree, leaf)) throw new SessionTreeError("Revival did not restore the saved navigation");
         s.tree.leafId = leaf;
       }

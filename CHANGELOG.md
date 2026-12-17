@@ -9,7 +9,7 @@ and this project uses [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
-- A model or effort change, or a catalog or command-list refresh, that OmO leaves unanswered for a minute now fails
+- A model or effort change, a conversation-tree read after a steer, or a catalog or command-list refresh, that OmO leaves unanswered for a minute now fails
   only that request. Before, antechamber stopped the agent, and with it the running turn ("its `get_state` command
   got no reply within 1 min").
 
