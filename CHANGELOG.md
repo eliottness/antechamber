@@ -7,6 +7,8 @@ and this project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [2.1.5] - 2026-12-17
+
 ### Fixed
 
 - A model or effort change, a conversation-tree read after a steer, or a catalog or command-list refresh, that OmO leaves unanswered for a minute now fails
