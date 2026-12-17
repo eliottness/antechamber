@@ -139,6 +139,7 @@ export function fallbackNotice(
     parentID: failed.parentID,
     modelID: failed.modelID,
     providerID: failed.providerID,
+    ...(failed.variant !== undefined ? { variant: failed.variant } : {}),
     mode: failed.mode,
     path: failed.path,
     cost: 0,
@@ -577,6 +578,7 @@ export class PiEventTranslator {
         id: backgroundID(messages, result),
         created,
         model: s.model ?? { providerID: "unknown", modelID: "unknown" },
+        variant: s.thinkingLevel,
         agent: getAgentName(),
       });
       if (messages.some((existing) => existing.info.id === message.info.id)) return;
@@ -802,6 +804,7 @@ export class PiEventTranslator {
           parentID: compaction?.info.id ?? inputID,
           modelID: s.model?.modelID ?? "unknown",
           providerID: s.model?.providerID ?? "unknown",
+          ...(s.thinkingLevel !== undefined ? { variant: s.thinkingLevel } : {}),
           mode: getAgentName(),
           path: { cwd: s.info.directory, root: s.info.directory },
           cost: 0,
@@ -827,6 +830,7 @@ export class PiEventTranslator {
               provider?: unknown;
               model?: unknown;
               responseModel?: unknown;
+              thinkingLevel?: unknown;
             }
           | undefined;
         if (ended?.role !== "assistant" || !s.streaming) return;
@@ -849,6 +853,9 @@ export class PiEventTranslator {
           s.streaming.message.modelID = s.model.modelID;
         }
         applyUsage(s.streaming.message, ended.usage);
+        // OmO stamps a finished reply with the level its request was sent with (senpi session-worker.js), which can
+        // differ from the selection the step was announced with: its reasoning baseline, or a clamp. History reads it.
+        if (typeof ended.thinkingLevel === "string") s.streaming.message.variant = ended.thinkingLevel;
         const stop = piStopReason(ended.stopReason, ended.errorMessage);
         if (ended.stopReason === "error") this.heldFailures.set(s.streaming.message, stop);
         else Object.assign(s.streaming.message, stop);

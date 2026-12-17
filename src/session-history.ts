@@ -81,6 +81,8 @@ export interface PiFileMessage {
   stopReason?: string;
   errorMessage?: string;
   stopDetails?: { type?: string };
+  /** Assistant replies: the level OmO sent the request with (senpi session-worker.js stamps every finished reply). */
+  thinkingLevel?: string;
   timestamp?: number;
   toolCallId?: string;
   toolName?: string;
@@ -286,6 +288,7 @@ export function parsePiSessionText(s: ManagedSession, agentName: string, raw: st
           id: backgroundID(out, result),
           created: entryTime(e),
           model: currentModel,
+          variant: currentThinkingLevel,
           agent: agentName,
         });
         if (e.id !== undefined) s.tree.messageEntries[message.info.id] = e.id;
@@ -447,6 +450,8 @@ export function parsePiSessionText(s: ManagedSession, agentName: string, raw: st
           : created,
         userAt + 1,
       );
+      // A file from an OmO that did not stamp its replies falls back to the branch's level.
+      const level = typeof m.thinkingLevel === "string" ? m.thinkingLevel : currentThinkingLevel;
       const info: OCAssistantMessage = {
         id: msgId,
         sessionID,
@@ -455,6 +460,7 @@ export function parsePiSessionText(s: ManagedSession, agentName: string, raw: st
         parentID: lastUserId,
         modelID: currentModel.modelID,
         providerID: currentModel.providerID,
+        ...(level !== undefined ? { variant: level } : {}),
         mode: agentName,
         path: { cwd: directory, root: directory },
         cost: m.usage?.cost?.total ?? 0,
