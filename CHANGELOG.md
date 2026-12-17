@@ -7,6 +7,14 @@ and this project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Fixed
+
+- OpenChamber now shows the effort each reply ran at, at the end of a turn and under each subagent in the side
+  panel, instead of "default". Replies carry the thinking level OmO sent them with, in the message list and after a
+  restart; while a reply streams, OpenChamber shows the level selected when it started. A subagent's effort comes
+  from its transcript or, when that is gone, from the level OmO resolved for the task. A transcript that records no
+  level still shows "default".
+
 ## [2.1.4] - 2026-12-14
 
 ### Changed

@@ -339,13 +339,24 @@ function toV2UserMessage(info: OCMessageWithParts): V2Message {
   };
 }
 
+type V2AssistantModel = { id: string; providerID: string; variant: string };
+
+/**
+ * A reply's model and the thinking level it ran at. OpenChamber 2.x shows `variant` as the turn's effort, and as a
+ * subagent's effort from the child's last reply (sync/event-reducer.ts, work-status/useSubagentRows.ts). Like
+ * OpenCode (test/fixtures/mitm-v232), a reply whose level is unknown says "default".
+ */
+function v2AssistantModel(info: OCAssistantMessage): V2AssistantModel {
+  return { id: info.modelID, providerID: info.providerID, variant: info.variant ?? "default" };
+}
+
 /**
  * v2 assistant message: parts become `content` blocks. The UI rebuilds
  * text/reasoning part ids from per-type indices into this array.
  */
 function toV2AssistantMessage(info: OCMessageWithParts): V2Message {
   const i = info.info as OCAssistantMessage;
-  const model = { id: i.modelID, providerID: i.providerID, variant: "default" };
+  const model = v2AssistantModel(i);
   const content: Array<Record<string, unknown>> = [];
   for (const part of info.parts) {
     if (part.type === "text") {
@@ -591,7 +602,7 @@ interface StepState {
   sessionID: string;
   messageID: string;
   agent: string;
-  model: { id: string; providerID: string };
+  model: V2AssistantModel;
   finish?: string;
   error?: OCAssistantMessage["error"];
   cost: number;
@@ -881,7 +892,7 @@ export class V2EventTranslator {
         sessionID: info.sessionID,
         messageID: info.id,
         agent: info.mode !== "" ? info.mode : getAgentName(),
-        model: { id: info.modelID, providerID: info.providerID },
+        model: v2AssistantModel(info),
         cost: info.cost,
         tokens: info.tokens,
         ended: false,

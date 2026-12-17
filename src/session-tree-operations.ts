@@ -56,6 +56,8 @@ export class SessionTreeOperations {
         child.piSessionId = state.sessionId;
         delete child.restored;
         child.model = s.model;
+        // The fork's replies are announced with the level OmO runs it at.
+        if (state.thinkingLevel !== undefined) child.thinkingLevel = state.thinkingLevel;
         child.info.parentID = s.info.id;
         if (messageID !== undefined) child.info.parentMessageID = messageID;
         child.info.agent = s.info.agent ?? getAgentName();

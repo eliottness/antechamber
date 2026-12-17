@@ -199,6 +199,20 @@ test("unmatched eval notifications fall back to one deterministic bash card", as
   assert.deepEqual(tools(history).find((candidate) => candidate.id === part?.id)?.state, part?.state);
 });
 
+test("a background result row carries the session's thinking level, live and in history", async (t) => {
+  const { h, s, pi } = await started(t);
+  await h.manager.setModel(s.info.id, { providerID: "fake", modelID: "served", variant: "high" });
+  await pi.command({ ...evaluation, entryID: "orphan-eval", content: orphanContent });
+  // OpenChamber 2.x takes a turn's effort from its last row, which a background result can be.
+  const variant = (messages: readonly OCMessageWithParts[] | undefined) => {
+    const info = messages?.find((message) => message.info.id === `msg_background_${orphanID}`)?.info;
+    return info?.role === "assistant" ? info.variant : "missing";
+  };
+  assert.equal(variant(h.manager.messages(s.info.id)), "high");
+  assert.ok(s.piPath);
+  assert.equal(variant(parsePiSessionText(restoredSession(s), "test", readFileSync(s.piPath, "utf8"))), "high");
+});
+
 test("terminal completion recovers direct bash input without matching bash ID prefixes", async (t) => {
   const { h, s, pi } = await started(t);
   const content =

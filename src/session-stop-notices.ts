@@ -10,6 +10,7 @@ import type { OCMessageWithParts, OCPart } from "./types.js";
 function stopNotice(
   s: ManagedSession,
   stop: NonNullable<ManagedSession["lastStop"]>,
+  before: readonly OCMessageWithParts[],
 ): ReturnType<typeof noticeMessage> {
   const notice = noticeMessage(
     s,
@@ -18,6 +19,9 @@ function stopNotice(
     stop.at,
   );
   notice.info.id = `msg_agentstop_${stop.at}`;
+  // OpenChamber 2.x shows a turn ending on an error row with that row's effort: the one of the reply it interrupted.
+  const reply = before.findLast((message) => message.info.role === "assistant" && message.info.variant !== undefined);
+  if (reply?.info.role === "assistant" && reply.info.variant !== undefined) notice.info.variant = reply.info.variant;
   for (const part of notice.parts) {
     part.id = `prt_agentstop_${stop.at}`;
     part.messageID = notice.info.id;
@@ -36,7 +40,7 @@ export function replayStop(
   const boundary = messages.findIndex((message) => message.info.id === s.tree.revert?.messageID);
   const later = messages.findIndex((message) => message.info.time.created > stop.at);
   const at = Math.min(later < 0 ? messages.length : later, boundary < 0 ? messages.length : boundary);
-  const notice = stopNotice(s, stop);
+  const notice = stopNotice(s, stop, messages.slice(0, at));
   notice.info.parentID = messages.slice(0, at).findLast((message) => message.info.role === "user")?.info.id ?? "";
   (s.localMessageIds ??= new Set()).add(notice.info.id);
   messages.splice(at, 0, notice);
@@ -82,7 +86,7 @@ export class SessionStopNotices {
     const messages = this.services.ensureMessages(s);
     let notice = messages.find((message) => message.info.id === `msg_agentstop_${stop.at}`);
     if (notice === undefined) {
-      notice = stopNotice(s, stop);
+      notice = stopNotice(s, stop, messages);
       this.services.appendMessage(s.info.id, notice);
     }
     this.services.emit(s.info.directory, { type: "message.updated", properties: { info: notice.info } });

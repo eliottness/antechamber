@@ -266,7 +266,7 @@ export function backgroundID(messages: readonly OCMessageWithParts[], result: Ba
 export function backgroundMessage(
   s: Pick<ManagedSession, "info" | "messages">,
   result: BackgroundResult,
-  entry: { id: string; created: number; model: OCModelRef; agent: string },
+  entry: { id: string; created: number; model: OCModelRef; variant: string | undefined; agent: string },
 ): OCMessageWithParts {
   const messages = s.messages ?? [];
   let command = result.callID;
@@ -325,6 +325,8 @@ export function backgroundMessage(
       time: { created: entry.created, completed: entry.created },
       modelID: entry.model.modelID,
       providerID: entry.model.providerID,
+      // A turn can end on a background result, and OpenChamber 2.x takes the turn's effort from its last row.
+      ...(entry.variant !== undefined ? { variant: entry.variant } : {}),
       mode: entry.agent,
       path: { cwd: s.info.directory, root: s.info.directory },
       cost: 0,

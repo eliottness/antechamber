@@ -1169,6 +1169,8 @@ export class SubagentBridge {
         provider: resolved.provider ?? model.split("/")[0],
         model: resolved.model_id ?? model.split("/").slice(1).join("/"),
         ...(error ? { stopReason: "error", errorMessage: error } : {}),
+        // The level OmO resolved for the task, stamped on the reply as OmO stamps a transcript's replies.
+        ...(typeof resolved.variant === "string" ? { thinkingLevel: resolved.variant } : {}),
         // run_stats tokens are totals across the whole run (every model call),
         // not one request's context, so only the cost is carried as usage; the
         // totals stay in the text above. Token counts here read as context fill.

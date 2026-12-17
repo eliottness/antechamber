@@ -37,13 +37,11 @@ export class SessionModels {
       modelId: ref.modelID,
     });
     if (!res.success) throw new Error(res.error ?? `pi refused model ${ref.providerID}/${ref.modelID}`);
-    // set_model may clamp thinking to the new model's supported range.
+    // set_model may clamp thinking to the new model's supported range: read back the level the next replies run at.
     delete s.thinkingLevel;
-    if (ref.variant !== undefined) {
-      const state = await pi.command<{ thinkingLevel?: string }>({ type: "get_state" });
-      if (!state.success || !state.data) throw new Error(state.error ?? "pi returned no state after model switch");
-      if (state.data.thinkingLevel !== undefined) s.thinkingLevel = state.data.thinkingLevel;
-    }
+    const state = await pi.command<{ thinkingLevel?: string }>({ type: "get_state" });
+    if (!state.success || !state.data) throw new Error(state.error ?? "pi returned no state after model switch");
+    if (state.data.thinkingLevel !== undefined) s.thinkingLevel = state.data.thinkingLevel;
     // pi's response is the authority, not the request: it echoes the resolved
     // Model, including `responseModel` when the provider named a concrete one.
     const data = res.data;

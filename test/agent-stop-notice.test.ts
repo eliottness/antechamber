@@ -33,12 +33,19 @@ test("an agent that dies on its own leaves a notice naming why, replayed once af
   const [part] = live.parts;
   assert.equal(part?.type === "text" ? part.text : undefined, expected);
   assert.equal(live.info.role === "assistant" ? live.info.error?.name : undefined, "AgentStoppedError");
+  // The turn ends on the notice, and OpenChamber 2.x shows its effort: that of the reply it interrupted.
+  const levels = () =>
+    stopNotices(h.manager.messages(info.id)).map((message) =>
+      message.info.role === "assistant" ? message.info.variant : undefined,
+    );
+  assert.deepEqual(levels(), ["medium"]);
 
   await h.restart();
   assert.deepEqual(
     stopNotices(h.manager.messages(info.id)).map((message) => message.info.id),
     [live.info.id],
   );
+  assert.deepEqual(levels(), ["medium"]);
   await h.manager.reloadMessages(info.id);
   assert.deepEqual(
     stopNotices(h.manager.messages(info.id)).map((message) => message.info.id),
