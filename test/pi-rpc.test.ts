@@ -456,7 +456,7 @@ const liveReads: ReadonlyArray<{
     name: "the tree read after an admitted steer",
     silent: "get_entries",
     answers: {},
-    read: (pi) => ({ done: getEntries(pi) }),
+    read: (pi) => ({ done: getEntries(pi, undefined, true) }),
   },
 ];
 
@@ -489,6 +489,17 @@ for (const { name, silent, answers, read } of liveReads)
     stdin.off("data", respond);
     await answersNextCommand(pi, stdin, stdout);
   });
+
+test("a tree read outside a turn (fork, tree operations) still stops an agent that does not answer", async (t) => {
+  const { pi, stdin } = transport(t);
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  t.mock.method(console, "error", () => {});
+  const sent = once(stdin, "data", { signal: AbortSignal.timeout(1_000) });
+  const rejected = assert.rejects(getEntries(pi), stoppedBy("get_entries", RPC_COMMAND_TIMEOUT_MS));
+  await sent;
+  t.mock.timers.tick(RPC_COMMAND_TIMEOUT_MS);
+  await rejected;
+});
 
 for (const order of ["exit arrives first", "output closes first"] as const)
   test(`a crash reports its exit status when the ${order}`, async (t) => {

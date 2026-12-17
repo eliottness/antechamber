@@ -162,7 +162,9 @@ export class SessionPrompts {
   private async deliverInstructions(s: ManagedSession, pi: PiRpcClient): Promise<void> {
     const instructions = s.instructions ?? {};
     if (Object.keys(instructions).length === 0) return;
-    const delivery = instructionDelivery(instructions, deliveredInstructions(branchEntries(await getEntries(pi))));
+    // Runs before a steer too, so mid-turn.
+    const live = await getEntries(pi, undefined, true);
+    const delivery = instructionDelivery(instructions, deliveredInstructions(branchEntries(live)));
     if (delivery === undefined) return;
     const result = await pi.command({
       type: "send_custom_message",

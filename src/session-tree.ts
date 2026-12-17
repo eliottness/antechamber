@@ -88,10 +88,11 @@ export function durableShellTree(tree: SessionTreeState): SessionTreeState {
 }
 
 /**
- * A read: it runs after every admitted steer, mid-turn, so by default a missing answer fails only the caller. A caller
- * starting the agent passes `stopOnTimeout`, because a fresh agent that does not answer is hung.
+ * By default a missing answer stops the agent: a fresh or idle agent that does not answer is hung. A caller that can
+ * run mid-turn (the read after an admitted steer) passes `live`, so a missing answer fails only that caller.
  */
-export async function getEntries(pi: PiRpcClient, signal?: AbortSignal, stopOnTimeout = false): Promise<Entries> {
+export async function getEntries(pi: PiRpcClient, signal?: AbortSignal, live = false): Promise<Entries> {
+  const stopOnTimeout = !live;
   const path = pi.sessionFile;
   const disk =
     path !== undefined && (statSync(path, { throwIfNoEntry: false })?.size ?? 0) >= INLINE_TREE_BYTES

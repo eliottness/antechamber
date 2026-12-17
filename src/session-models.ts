@@ -60,6 +60,8 @@ export class SessionModels {
     }
     await setThinkingLevel(s, pi, ref.variant);
     syncRecordVariant(s);
+    // applyPiModel saved the record while the level was uncached; save the level read back.
+    this.services.persistMeta(s);
     return resolved;
   }
 
