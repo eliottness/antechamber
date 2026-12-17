@@ -44,6 +44,24 @@ finds no pending entry and is dropped. These are OmO Work's
 `eval_cells.list/peek/stop` and the MCP listing reads (whose own 5-second abort
 usually fires first). Before this split, OmO Work's 10-second `eval_cells.list` lost the race
 with a cold start of a large session and killed it, rejecting the user's prompt.
+The reads a live agent can receive mid-turn are probes too: the `get_state` that
+verifies a thinking level after `set_thinking_level` or `set_model` (the model
+picker), the `get_entries` tree reads after every admitted steer and before a
+steer's instruction delivery, and the
+catalog's and command list's live refreshes (`get_available_models`,
+`get_commands`). OmO classes all four `observe`
+(senpi 2026.12.16-10 `dist/modes/rpc/method-classes.d.ts`) and answers
+`get_state` synchronously from session state, so on 2026-12-17 a mock-model
+probe saw it answered 1-2 ms into a streaming turn, with and without the user's
+extensions. Even so, a real Opus turn on 2026-12-17 left one `get_state` unanswered
+for a minute, and an earlier turn did the same with `get_available_models`;
+each stopped a working turn. What OmO already applied is adopted before the
+verifying read (the resolved model), or left uncached (the thinking level), so a
+read that goes unanswered never leaves antechamber believing an older selection
+and skipping the next switch. Startup reads (create, revival's state, thinking
+level and tree reads, fork identity, the MCP inventory agent) keep the stopping
+timeout, and so does every other `get_entries` caller (fork's child read, tree
+operations, revert commit): a fresh or idle agent that does not answer is hung.
 
 These boundaries are implemented in `src/pi-rpc.ts`.
 
