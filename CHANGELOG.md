@@ -7,6 +7,12 @@ and this project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Fixed
+
+- A model or effort change, or a catalog or command-list refresh, that OmO leaves unanswered for a minute now fails
+  only that request. Before, antechamber stopped the agent, and with it the running turn ("its `get_state` command
+  got no reply within 1 min").
+
 ## [2.1.4] - 2026-12-14
 
 ### Changed

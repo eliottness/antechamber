@@ -4,9 +4,13 @@ import { once } from "node:events";
 import { syncBuiltinESMExports } from "node:module";
 import { PassThrough } from "node:stream";
 import test, { type TestContext } from "node:test";
+import { loadCatalog } from "../src/catalog.js";
 import type { MonitorSessions } from "../src/monitor-sessions.js";
 import { COMPACT_RPC_TIMEOUT_MS, PiRpcClient, PiStoppedError, RPC_COMMAND_TIMEOUT_MS } from "../src/pi-rpc.js";
+import { getCommands } from "../src/session-commands.js";
+import { SessionModels } from "../src/session-models.js";
 import type { ManagedSession } from "../src/sessions.js";
+import { setThinkingLevel } from "../src/thinking-levels.js";
 import { WorkStatusBridge } from "../src/work-status.js";
 
 function transport(t: TestContext) {
@@ -393,6 +397,78 @@ test("OmO Work's eval_cells poll timing out leaves the agent running", async (t)
   assert.equal(pi.stopReason, undefined);
   await answersNextCommand(pi, stdin, stdout);
 });
+
+// OmO classes these reads `observe` (senpi 2026.12.16-10 dist/modes/rpc/method-classes.d.ts) and answers get_state
+// synchronously, yet a running turn's agent once left get_state, and once get_available_models, unanswered for a
+// minute. A read that goes unanswered fails its request; the turn keeps running.
+const liveReads: ReadonlyArray<{
+  name: string;
+  silent: string;
+  answers: Record<string, unknown>;
+  read: (pi: PiRpcClient) => Promise<unknown>;
+}> = [
+  {
+    name: "the applied thinking level after a picker change",
+    silent: "get_state",
+    answers: { set_thinking_level: undefined },
+    read: (pi) => setThinkingLevel({ thinkingLevel: "low" }, pi, "high"),
+  },
+  {
+    name: "the thinking level after a model switch",
+    silent: "get_state",
+    answers: { set_model: { provider: "fake", id: "next" } },
+    read: (pi) => {
+      const models = new SessionModels({ persistMeta: () => {}, emit: () => {}, revive: async () => {} });
+      const s = {
+        info: { id: "ses_switch", directory: process.cwd() },
+        pi,
+        model: { providerID: "fake", modelID: "previous" },
+        initializing: true,
+      } as unknown as ManagedSession;
+      return models.setModelLive(s, { providerID: "fake", modelID: "next", variant: "high" });
+    },
+  },
+  {
+    name: "the catalog's live refresh",
+    silent: "get_available_models",
+    answers: {},
+    read: (pi) => loadCatalog(process.cwd(), pi, { providers: [], defaults: {} }),
+  },
+  {
+    name: "the command list's live refresh",
+    silent: "get_commands",
+    answers: {},
+    read: (pi) => getCommands(`${process.cwd()}/live-commands-read`, pi, true),
+  },
+];
+
+for (const { name, silent, answers, read } of liveReads)
+  test(`a running turn's agent survives ${name} going unanswered`, async (t) => {
+    const { pi, stdin, stdout } = transport(t);
+    t.mock.timers.enable({ apis: ["setTimeout"] });
+    const unanswered = Promise.withResolvers<void>();
+    const respond = (chunk: Buffer | string): void => {
+      const request = JSON.parse(String(chunk));
+      if (request.type === silent) unanswered.resolve();
+      else if (request.type in answers) {
+        const data = answers[request.type];
+        const response = { type: "response", id: request.id, command: request.type, success: true };
+        stdout.write(`${JSON.stringify(data === undefined ? response : { ...response, data })}\n`);
+      }
+    };
+    stdin.on("data", respond);
+    stdout.write('{"type":"agent_start"}\n');
+    const rejected = assert.rejects(
+      read(pi),
+      (error: unknown) => !(error instanceof PiStoppedError) && /timed out after/.test(String(error)),
+    );
+    await unanswered.promise;
+    t.mock.timers.tick(RPC_COMMAND_TIMEOUT_MS);
+    await rejected;
+    assert.equal(pi.stopReason, undefined);
+    stdin.off("data", respond);
+    await answersNextCommand(pi, stdin, stdout);
+  });
 
 for (const order of ["exit arrives first", "output closes first"] as const)
   test(`a crash reports its exit status when the ${order}`, async (t) => {

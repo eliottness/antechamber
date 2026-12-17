@@ -40,7 +40,7 @@ export class SessionModels {
     // set_model may clamp thinking to the new model's supported range.
     delete s.thinkingLevel;
     if (ref.variant !== undefined) {
-      const state = await pi.command<{ thinkingLevel?: string }>({ type: "get_state" });
+      const state = await pi.probe<{ thinkingLevel?: string }>({ type: "get_state" });
       if (!state.success || !state.data) throw new Error(state.error ?? "pi returned no state after model switch");
       if (state.data.thinkingLevel !== undefined) s.thinkingLevel = state.data.thinkingLevel;
     }

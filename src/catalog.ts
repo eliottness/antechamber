@@ -189,7 +189,8 @@ export async function loadCatalog(directory: string, client?: PiRpcClient, confi
   const pi = client ?? new PiRpcClient({ cwd: directory, args: ["--no-session"] });
   try {
     if (configured !== undefined) {
-      const modelsRes = await pi.command<{ models: PiModelInfo[] }>({ type: "get_available_models" });
+      // A live session's agent may be mid-turn: an unanswered refresh keeps the snapshot instead of stopping the turn.
+      const modelsRes = await pi.probe<{ models: PiModelInfo[] }>({ type: "get_available_models" });
       const def = configured.default;
       const model = def && configured.providers.find((p) => p.id === def.providerID)?.models[def.modelID];
       return withDefault(
