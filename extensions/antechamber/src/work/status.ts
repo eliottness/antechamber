@@ -1,13 +1,20 @@
 import { connectHost, type HostReadyContext } from "@openchamber/sdk";
 import { applyHostReady } from "@openchamber/sdk/ui";
 import { isActive, parseWorkStatus, type WorkStatus } from "./model.ts";
-import { focusPhase, formatDuration, isEmpty, summarizePhase, type Tone, wakeSourceLabel } from "./view.ts";
+import {
+  failurePlan,
+  focusPhase,
+  formatDuration,
+  isEmpty,
+  summarizePhase,
+  type Tone,
+  wakeSourceLabel,
+} from "./view.ts";
 import { noticePollMs, runtimeNotice } from "../runtime/notice.ts";
 import type { RuntimeStatus } from "../service.ts";
 
 const POLL_ACTIVE_MS = 1500;
 const POLL_IDLE_MS = 5000;
-const POLL_ERROR_MS = 10000;
 const TASK_GLYPHS = { completed: "✓", in_progress: "●", pending: "○", cancelled: "–" } as const;
 
 const host = connectHost();
@@ -17,6 +24,8 @@ let sessionId: string | null = null;
 let stateDir = "";
 let status: WorkStatus | null = null;
 let error: string | null = null;
+/** Failed refreshes in a row; the first few show as loading, see `failurePlan`. */
+let failures = 0;
 let generation = 0;
 let timer: ReturnType<typeof setTimeout> | undefined;
 let showSettings = false;
@@ -87,6 +96,7 @@ async function refresh(): Promise<void> {
   if (sessionId === null) {
     status = null;
     error = null;
+    failures = 0;
     render();
     return;
   }
@@ -97,13 +107,15 @@ async function refresh(): Promise<void> {
     if (current !== generation) return;
     status = next;
     error = null;
+    failures = 0;
     render();
     schedule(isActive(next) ? POLL_ACTIVE_MS : POLL_IDLE_MS);
   } catch (cause) {
     if (current !== generation) return;
     error = cause instanceof Error ? cause.message : String(cause);
+    failures++;
     render();
-    schedule(POLL_ERROR_MS);
+    schedule(failurePlan(failures).retryMs);
   }
 }
 
@@ -149,6 +161,16 @@ function noticeBlock(): HTMLElement | null {
     notice.code && h("code", {}, notice.code),
     action &&
       h("button", { class: "primary", type: "button", click: () => void loadRuntime(action.path) }, action.label),
+  );
+}
+
+/** A muted line with a spinner; `detail` (the last error, if any) is its tooltip. */
+function loading(text: string, detail: string | null): HTMLElement {
+  return h(
+    "div",
+    { class: "note is-loading", role: "status", ...(detail !== null ? { title: detail } : {}) },
+    h("span", { class: "spinner", "aria-hidden": "true" }),
+    text,
   );
 }
 
@@ -317,10 +339,14 @@ function render(): void {
   const children: Child[] = [noticeBlock()];
   if (showSettings) children.push(settingsForm());
   if (sessionId === null) children.push(h("div", { class: "note" }, "Open a session to see its background work."));
-  else if (status === null && error === null) children.push(h("div", { class: "note" }, "Loading…"));
+  else if (status === null && (error === null || failurePlan(failures).quiet))
+    children.push(loading("Loading…", error));
   else if (status === null) children.push(h("div", { class: "note is-error" }, error));
   else {
-    if (error !== null) children.push(h("div", { class: "note is-error" }, error));
+    if (error !== null)
+      children.push(
+        failurePlan(failures).quiet ? loading("Reconnecting…", error) : h("div", { class: "note is-error" }, error),
+      );
     const groups = [todoGroup, goalGroup, wakeGroup].map((build) => build(status as WorkStatus));
     children.push(...groups);
     if (isEmpty(status))
@@ -373,6 +399,7 @@ host.onSession((next) => {
   sessionId = id;
   status = null;
   error = null;
+  failures = 0;
   pending.clear();
   phaseChoice.clear();
   generation++;

@@ -69,8 +69,13 @@ The frame polls `/status` one request at a time:
 - every 1.5 s while anything it shows can change on its own (an armed timer,
   another wake source, a task in progress);
 - every 5 s otherwise, and while the page is hidden;
-- every 10 s after an error, keeping the last snapshot on screen with the
-  error above it.
+- after 1 s, 2 s and 4 s for the first three failed refreshes in a row (an
+  HTTP 404 for a session the adapter does not know yet, a timeout, an
+  unreachable server). These show a spinner, "Loading…" before the first
+  snapshot or "Reconnecting…" above the last one, with the error as its
+  tooltip;
+- every 10 s once a failure persists past those, keeping the last snapshot on
+  screen with the error above it.
 
 A session switch bumps a generation counter, so a late answer for the previous
 session is dropped. Elapsed times and countdowns tick every second from the
