@@ -2,6 +2,20 @@ import type { TodoPhase, WorkStatus } from "./model.ts";
 
 export type Tone = "run" | "ok" | "warn" | "bad" | "idle";
 
+/** Retry delays for the failed refreshes in a row that still show as loading rather than as an error. */
+const QUIET_RETRY_MS = [1000, 2000, 4000];
+const ERROR_RETRY_MS = 10000;
+
+/**
+ * What the section does after `failures` failed refreshes in a row. A session OpenChamber just
+ * created, an adapter still starting or one slow answer fail a refresh or two (HTTP 404, a timeout),
+ * so the first few keep the loading state and retry soon; only a failure that persists is shown.
+ */
+export function failurePlan(failures: number): { quiet: boolean; retryMs: number } {
+  const quiet = failures <= QUIET_RETRY_MS.length;
+  return { quiet, retryMs: quiet ? QUIET_RETRY_MS[failures - 1]! : ERROR_RETRY_MS };
+}
+
 export function formatDuration(ms: number): string {
   const seconds = Math.max(0, Math.floor(ms / 1000));
   if (seconds < 60) return `${seconds}s`;

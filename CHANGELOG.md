@@ -12,6 +12,19 @@ and this project uses [Semantic Versioning](https://semver.org/).
 - OpenChamber can now move an idle OmO session created by antechamber to another worktree of the same repository
   or back to the main checkout. The conversation keeps its ID and history. Uncommitted changes stay in place.
 
+## [2.1.6] - 2026-12-18
+
+### Changed
+
+- The OmO Work section shows a spinner, not a red error line, while its first three refreshes in a row fail (a 404 for a
+  session antechamber does not know yet, a timeout), and retries them after 1, 2 and 4 s instead of 10 s. Only a
+  failure that persists shows the error.
+
+### Fixed
+
+- The OmO Work section keeps what you type in Data path while it refreshes, and clears the previous session's todo list
+  and Fire now button as soon as you switch sessions instead of when the new one answers.
+
 ## [2.1.5] - 2026-12-17
 
 ### Fixed
