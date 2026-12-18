@@ -7,6 +7,8 @@ and this project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [2.1.7] - 2026-12-18
+
 ### Added
 
 - OpenChamber can now move an idle OmO session created by antechamber to another worktree of the same repository
