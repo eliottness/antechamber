@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { isActive, parseWorkStatus, type TodoPhase, type WorkStatus } from "../../src/work/model.ts";
-import { focusPhase, formatDuration, isEmpty, summarizePhase } from "../../src/work/view.ts";
+import { failurePlan, focusPhase, formatDuration, isEmpty, summarizePhase } from "../../src/work/view.ts";
 
 const monitor = {
   id: "bash_7",
@@ -29,6 +29,16 @@ const empty: WorkStatus = {
   goal: null,
   wakeSources: [],
 };
+
+test("the first failed refreshes stay loading and retry soon; a failure that persists shows and slows down", () => {
+  assert.deepEqual([1, 2, 3, 4, 9].map(failurePlan), [
+    { quiet: true, retryMs: 1000 },
+    { quiet: true, retryMs: 2000 },
+    { quiet: true, retryMs: 4000 },
+    { quiet: false, retryMs: 10000 },
+    { quiet: false, retryMs: 10000 },
+  ]);
+});
 
 test("durations stay short at every scale", () => {
   assert.equal(formatDuration(-5), "0s");

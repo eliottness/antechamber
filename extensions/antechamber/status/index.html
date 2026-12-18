@@ -71,11 +71,14 @@
       .notice code { font: 11px var(--mono); overflow-wrap: anywhere; user-select: all; -webkit-user-select: all; }
       .notice .primary { min-height: 24px; max-width: 100%; padding: 4px 10px; border-radius: 5px; background: var(--oc-primary, var(--run)); color: var(--oc-primary-fg, #001); font-weight: 600; }
       .note.is-error { color: var(--bad-text); }
+      .note.is-loading { display: flex; align-items: center; gap: 6px; }
+      .spinner { flex: none; width: 10px; height: 10px; border-radius: 50%; border: 1.5px solid color-mix(in srgb, var(--muted) 35%, transparent); border-top-color: var(--run); animation: spin .8s linear infinite; }
+      @keyframes spin { to { transform: rotate(360deg); } }
       .settings { display: grid; gap: 6px; padding: 6px 8px; border-radius: 5px; background: var(--surface); }
       .settings label { display: grid; gap: 3px; font-size: 11px; color: var(--muted); }
       .settings input { padding: 4px 6px; border: 1px solid var(--border); border-radius: 4px; background: transparent; color: var(--fg); font: 11px var(--mono); }
       .settings .buttons { display: flex; justify-content: flex-end; gap: 6px; }
-      @media (prefers-reduced-motion: reduce) { .t-run .dot, .dot.t-run { animation: none; } }
+      @media (prefers-reduced-motion: reduce) { .t-run .dot, .dot.t-run, .spinner { animation: none; } }
     </style>
   </head>
   <body>
