@@ -7,6 +7,8 @@ and this project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [2.1.6] - 2026-12-18
+
 ### Changed
 
 - The OmO Work section shows a spinner, not a red error line, while its first three refreshes in a row fail (a 404 for a
