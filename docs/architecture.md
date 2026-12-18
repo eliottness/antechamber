@@ -142,6 +142,22 @@ Shared HTTP middleware warns for handlers slower than
 and elapsed time without query strings or path identifiers. Streaming handlers
 measure setup only. Both diagnostics go to stderr independently of debug logging.
 
+### Moving a session between worktrees
+
+OpenChamber creates or selects the target worktree. Antechamber checks the Git common directory and worktree
+root, then detaches the idle agent under the conversation and lifecycle locks. The adapter does not check out
+branches or transfer working files.
+
+In a 2026-12-18 probe with OmO 5.1.111, single-session RPC rejected `move_session`. Starting `--session` in
+the other worktree still ran `pwd` in the original directory. Starting `--mode rpc --rebind <session file>`
+there preserved the native ID and shell history and ran `pwd` in the destination. OmO's `rebindSessionFile`
+(`dist/bundle/chunks/session-worker.js`, `core/session-rebind.js`) takes its move lock and relocates the
+transcript, extension sidecars and resident blobs.
+
+Antechamber checks the new `get_state` identity, path and working directory against the relocated header
+before updating the registry and emitting `session.moved`. If the launch or save fails after relocation,
+it attempts the reverse rebind. Normal revival restores the saved conversation branch on the next turn.
+
 ### OmO session tree
 
 Fork/revert/unrevert use `get_entries` (`entries`, `leafId`) and OmO's

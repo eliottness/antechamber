@@ -1,12 +1,11 @@
 #!/usr/bin/env node
 import { randomUUID } from "node:crypto";
-import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { appendFileSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
+import { basename, join } from "node:path";
 import { createInterface } from "node:readline";
 
-const resume = process.argv.indexOf("--session");
-const sessionId =
-  resume < 0 ? randomUUID() : JSON.parse(readFileSync(process.argv[resume + 1], "utf8").split("\n")[0]).id;
+const rebind = process.argv.indexOf("--rebind");
+const resume = rebind < 0 ? process.argv.indexOf("--session") : rebind;
 const dir = join(
   process.env.PI_CODING_AGENT_DIR,
   "sessions",
@@ -16,14 +15,34 @@ const dir = join(
     .replace(/[\\/:\u0000]/g, "-")}--`,
 );
 mkdirSync(dir, { recursive: true });
-const sessionFile = resume < 0 ? join(dir, `${sessionId}.jsonl`) : process.argv[resume + 1];
-if (resume < 0)
+function openSession() {
+  // OmO 5.1.111 RPC probe (2026-12-18): --rebind <source.jsonl> in the target cwd moves the existing
+  // file under its basename, rewrites header.cwd and reports the same ID with the new sessionFile and cwd.
+  if (rebind >= 0) {
+    const source = process.argv[rebind + 1];
+    const [first, ...rest] = readFileSync(source, "utf8").split("\n");
+    const header = JSON.parse(first);
+    if (header.type !== "session" || !header.id) throw new Error("Invalid session header");
+    const target = join(dir, basename(source));
+    const updated = JSON.stringify({ ...header, cwd: process.cwd() });
+    writeFileSync(target, [updated, ...rest].join("\n"), { flag: "wx" });
+    unlinkSync(source);
+    return target;
+  }
+  if (resume >= 0) return process.argv[resume + 1];
+  const sessionId = randomUUID();
+  const sessionFile = join(dir, `${sessionId}.jsonl`);
   writeFileSync(
     sessionFile,
     JSON.stringify({ type: "session", id: sessionId, cwd: process.cwd(), timestamp: "2026-10-13T00:00:00.000Z" }) +
       "\n",
   );
-let entries = readFileSync(sessionFile, "utf8").trim().split("\n").map(JSON.parse).slice(1);
+  return sessionFile;
+}
+const sessionFile = openSession();
+const [header, ...history] = readFileSync(sessionFile, "utf8").trim().split("\n").map(JSON.parse);
+const sessionId = header.id;
+let entries = history;
 let leaf = entries.at(-1)?.id ?? null;
 let name = entries.filter((e) => e.type === "session_info").at(-1)?.name ?? process.env.ANTECHAMBER_TEST_NATIVE_TITLE;
 let active;
@@ -330,6 +349,7 @@ createInterface({ input: process.stdin })
       data = {
         sessionId,
         sessionFile,
+        cwd: process.cwd(),
         sessionName: name,
         model: { provider: "fake", id: "served" },
         thinkingLevel,

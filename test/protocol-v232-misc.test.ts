@@ -227,8 +227,8 @@ test("experimental generation reports the captured unavailable service shape", a
   });
 });
 
-for (const action of ["generate", "background", "move"]) {
-  test(`session ${action} is explicitly unsupported but unknown sessions remain 404`, async (t) => {
+for (const action of ["generate", "background"]) {
+  test(`session ${action} is explicitly unsupported`, async (t) => {
     const { url } = await startServer(t);
     const created = await postJson(url, "/api/session", {});
     assert.equal(created.status, 200);
@@ -240,6 +240,12 @@ for (const action of ["generate", "background", "move"]) {
       name: "UnsupportedError",
       data: { message: `Session ${action} is not available with OmO` },
     });
+  });
+}
+
+for (const action of ["generate", "background", "move"]) {
+  test(`session ${action} on an unknown session remains 404`, async (t) => {
+    const { url } = await startServer(t);
     const missing = await postJson(url, `/api/session/unknown/${action}`, {});
     assert.equal(missing.status, 404);
     assert.deepEqual(await missing.json(), {

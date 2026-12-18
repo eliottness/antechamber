@@ -8,7 +8,7 @@ import { getAgentName, getExposedAgentNames } from "./agent-name.js";
 import { ApprovalBridge, extensionUiRequestFrom, type PendingPermission, type PendingQuestion } from "./approvals.js";
 import { ConversationQueue } from "./conversation-queue.js";
 import { errorMessage } from "./guards.js";
-import { RequestBodyError } from "./http.js";
+import { HttpError, RequestBodyError } from "./http.js";
 import { SessionLifecycle, type LifecycleOptions } from "./lifecycle.js";
 import type { EventSink, ManagedSession } from "./managed-session.js";
 import { MonitorSessions } from "./monitor-sessions.js";
@@ -23,6 +23,7 @@ import { stopSessionHosts } from "./session-hosts.js";
 import { SessionMessageCache } from "./session-message-cache.js";
 import { SessionMetadata, type SessionPatch } from "./session-metadata.js";
 import { SessionModels } from "./session-models.js";
+import { moveSession } from "./session-move.js";
 import { SessionPrompts } from "./session-prompts.js";
 import { SessionRevival, type PiState } from "./session-revival.js";
 import { SessionRpcOperations } from "./session-rpc-operations.js";
@@ -435,6 +436,29 @@ export class SessionManager {
       if (s?.restored !== undefined) this.ensureMessages(s);
       return s;
     });
+  }
+
+  async move(s: ManagedSession, directory: string): Promise<void> {
+    const sessionID = s.info.id;
+    if (this.operations.get(sessionID) || s.initializing || !this.lifecycle.quiescent(s)) {
+      throw new HttpError(409, "SessionBusyError", "Session is busy");
+    }
+    await this.operations.run(s, () =>
+      this.lifecycle.run(async () => {
+        if (this.peek(sessionID) !== s) throw new HttpError(404, "NotFoundError", "Session no longer exists");
+        const moved = await moveSession(s, directory, {
+          lifecycle: this.lifecycle,
+          owned: this.createdSessions,
+          persistMeta: (session) => this.metadata.persistMeta(session),
+        });
+        if (!moved) return;
+        this.onMcpSurfacesChanged?.();
+        this.emit(s.info.directory, {
+          type: "session.moved",
+          properties: { sessionID, projectID: s.info.projectID, location: { directory: s.info.directory } },
+        });
+      }),
+    );
   }
 
   async remove(sessionId: string): Promise<boolean> {
