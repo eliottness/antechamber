@@ -29,6 +29,8 @@ let failures = 0;
 let generation = 0;
 let timer: ReturnType<typeof setTimeout> | undefined;
 let showSettings = false;
+/** The open Data path form, kept across renders so a poll does not discard what the reader is typing. */
+let settings: HTMLElement | null = null;
 let runtime: RuntimeStatus | undefined;
 let runtimeTimer: ReturnType<typeof setTimeout> | undefined;
 let runtimeTurn = 0;
@@ -317,6 +319,7 @@ function settingsForm(): HTMLElement {
   const save = () => {
     stateDir = input.value.trim();
     showSettings = false;
+    failures = 0;
     void host.storage.set("stateDir", stateDir).catch(() => undefined);
     void refresh();
   };
@@ -337,7 +340,8 @@ function settingsForm(): HTMLElement {
 function render(): void {
   tickers = [];
   const children: Child[] = [noticeBlock()];
-  if (showSettings) children.push(settingsForm());
+  settings = showSettings ? (settings ?? settingsForm()) : null;
+  children.push(settings);
   if (sessionId === null) children.push(h("div", { class: "note" }, "Open a session to see its background work."));
   else if (status === null && (error === null || failurePlan(failures).quiet))
     children.push(loading("Loading…", error));
@@ -358,7 +362,10 @@ function render(): void {
         ),
       );
   }
+  const focused = document.activeElement;
   root.replaceChildren(...children.filter((child): child is Node | string => Boolean(child)));
+  // Moving the kept Data path form blurs its input; give the reader their caret back.
+  if (focused instanceof HTMLElement && focused !== document.activeElement && root.contains(focused)) focused.focus();
 }
 
 setInterval(() => {
@@ -403,6 +410,7 @@ host.onSession((next) => {
   pending.clear();
   phaseChoice.clear();
   generation++;
+  render();
   void refresh();
 });
 
@@ -411,6 +419,7 @@ void host.storage
   .then((value) => {
     if (typeof value === "string" && value !== stateDir) {
       stateDir = value;
+      failures = 0;
       void refresh();
     }
   })

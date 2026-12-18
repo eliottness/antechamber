@@ -13,6 +13,11 @@ and this project uses [Semantic Versioning](https://semver.org/).
   session antechamber does not know yet, a timeout), and retries them after 1, 2 and 4 s instead of 10 s. Only a
   failure that persists shows the error.
 
+### Fixed
+
+- The OmO Work section keeps what you type in Data path while it refreshes, and clears the previous session's todo list
+  and Fire now button as soon as you switch sessions instead of when the new one answers.
+
 ## [2.1.5] - 2026-12-17
 
 ### Fixed
