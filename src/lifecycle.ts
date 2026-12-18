@@ -77,14 +77,21 @@ export class SessionLifecycle {
     return (
       !this.active.has(s) &&
       s.pi !== undefined &&
-      !s.pi.isBusy &&
+      s.piSessionId !== undefined &&
+      s.piPath !== undefined &&
+      this.quiescent(s)
+    );
+  }
+
+  /** Work that would be lost by detaching the agent, independent of the caller's own queue lease. */
+  quiescent(s: ManagedSession): boolean {
+    return (
+      !s.pi?.isBusy &&
       s.status.type === "idle" &&
       !s.hasPendingInteraction() &&
       !s.hasRunningChildren() &&
       !s.hasBackgroundWork?.() &&
-      !s.hasWakeSources?.() &&
-      s.piSessionId !== undefined &&
-      s.piPath !== undefined
+      !s.hasWakeSources?.()
     );
   }
 

@@ -7,6 +7,11 @@ and this project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Added
+
+- OpenChamber can now move an idle OmO session created by antechamber to another worktree of the same repository
+  or back to the main checkout. The conversation keeps its ID and history. Uncommitted changes stay in place.
+
 ## [2.1.5] - 2026-12-17
 
 ### Fixed

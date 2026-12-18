@@ -49,7 +49,10 @@ export class AdapterServer {
         const session = this.sessions.get(event.properties.sessionID);
         if (session?.pi) this.cache.settled(session.info.directory, session.pi);
       }
-      if (event.type === "session.created" && !this.projectDirectories.has(directory)) {
+      if (
+        (event.type === "session.created" || event.type === "session.moved") &&
+        !this.projectDirectories.has(directory)
+      ) {
         this.projectDirectories.add(directory);
         const now = Date.now();
         publish(directory, {
