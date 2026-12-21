@@ -72,6 +72,11 @@ export interface OCAssistantMessage {
     reasoning: number;
     cache: { read: number; write: number };
   };
+  /**
+   * The thinking level the reply ran at (OpenCode `AssistantMessage.variant`). OpenChamber 2.x shows it as the turn's
+   * effort and as a subagent's effort; v2 sends "default" when it is unknown.
+   */
+  variant?: string;
   finish?: string;
   error?: { name: string; data: { message: string } };
   /** Marks a compaction summary (OpenCode `AssistantMessage.summary`). */

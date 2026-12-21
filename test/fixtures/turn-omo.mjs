@@ -32,10 +32,16 @@ function openSession() {
   if (resume >= 0) return process.argv[resume + 1];
   const sessionId = randomUUID();
   const sessionFile = join(dir, `${sessionId}.jsonl`);
+  // OmO opens a session file with the level it starts at, next to its opening model_change (main and child files of
+  // omo-ai 5.1.111, checked 2026-12-17), so history knows the level of replies sent before any change.
   writeFileSync(
     sessionFile,
-    JSON.stringify({ type: "session", id: sessionId, cwd: process.cwd(), timestamp: "2026-10-13T00:00:00.000Z" }) +
-      "\n",
+    `${[
+      { type: "session", id: sessionId, cwd: process.cwd(), timestamp: "2026-10-13T00:00:00.000Z" },
+      { type: "thinking_level_change", id: randomUUID(), parentId: null, timestamp: 0, thinkingLevel: "medium" },
+    ]
+      .map((entry) => JSON.stringify(entry))
+      .join("\n")}\n`,
   );
   return sessionFile;
 }
@@ -99,8 +105,12 @@ const assistant = (reason, cmd, usage = true) => {
   };
   send({ type: "message_start", message, clientMessageId: cmd.clientMessageId });
   send({ type: "message_update", assistantMessageEvent: { type: "text_delta", contentIndex: 0, delta: "result" } });
-  record("message", { message });
-  send({ type: "message_end", message, clientMessageId: cmd.clientMessageId });
+  // OmO stamps the finished reply, not its start, with the level the request was sent with (senpi session-worker.js
+  // `Object.assign(await response.result(), {thinkingLevel})`; omo-rpc/run1.jsonl). The knob stands for a request OmO
+  // sent at another level than the selection, such as its reasoning baseline.
+  const sent = { ...message, thinkingLevel: process.env.ANTECHAMBER_TEST_REPLY_LEVEL ?? thinkingLevel };
+  record("message", { message: sent });
+  send({ type: "message_end", message: sent, clientMessageId: cmd.clientMessageId });
 };
 const start = (cmd) => {
   active = cmd;

@@ -441,6 +441,28 @@ const liveReads: ReadonlyArray<{
     },
   },
   {
+    name: "the thinking level after a model-only switch",
+    silent: "get_state",
+    answers: { set_model: { provider: "fake", id: "next" } },
+    read: (pi) => {
+      const models = new SessionModels({ persistMeta: () => {}, emit: () => {}, revive: async () => {} });
+      const s = {
+        info: { id: "ses_switch", directory: process.cwd() },
+        pi,
+        model: { providerID: "fake", modelID: "previous" },
+        thinkingLevel: "low",
+        initializing: true,
+      } as unknown as ManagedSession;
+      return {
+        done: models.setModelLive(s, { providerID: "fake", modelID: "next" }),
+        after: () => {
+          assert.deepEqual(s.model, { providerID: "fake", modelID: "next" });
+          assert.equal(s.thinkingLevel, undefined);
+        },
+      };
+    },
+  },
+  {
     name: "the catalog's live refresh",
     silent: "get_available_models",
     answers: {},

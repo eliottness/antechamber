@@ -436,6 +436,37 @@ keeps its id across a restart and is never bound to a native entry
 (`bindOrdinaryEntry`). Its failure text is what OmO reported: live, OmO can
 reword an account limit it stores in the provider's words.
 
+Each reply carries the thinking level it ran at as OpenCode's
+`AssistantMessage.variant`, which v2 sends as the reply's `model.variant` in the
+message list and in `session.step.started`. OpenChamber 2.10.1 takes the turn
+footer's effort from it (`components/chat/engine/native/assistant/assistantMessage.tsx`:
+the reply's own level, then the first reply of the turn that has one, then
+"Default"), and a subagent row's effort from the child's last reply when the
+child record has no model (`components/chat/work-status/useSubagentRows.ts`
+`readLastAssistantIdentity`). OmO stamps every finished reply with the level its
+request was sent with, `"off"` for none (senpi 2026.12.13, the engine of omo-ai
+5.1.111: `dist/bundle/chunks/session-worker.js`,
+`Object.assign(await response.result(), {thinkingLevel: reasoning ?? "off"})`),
+on `message_end` and the stored entry but not on `message_start`
+(`test/fixtures/omo-rpc/run1.jsonl`). That level can differ from the selection:
+OmO sends its reasoning baseline when it has one, and clamps to the model. So
+history reads the stamp, and a live reply takes it when it ends. The
+`session.step.started` frame goes out before that, with the level the adapter
+last applied or read with `get_state` (a prompt's selection, a model switch, a
+fork), and v2 has no frame that changes a step's model afterwards. A file
+without stamps falls back to the last `thinking_level_change` entry before the
+reply. OmO writes one next to the opening `model_change` of a new session file,
+and when it opens a file that has none (`dist/bundle/chunks/chunk-B5WEUWZO.js`,
+`appendThinkingLevelChange` after `appendModelChange`; seen in a main and a child
+file, both checked 2026-12-17). A child with no transcript takes the level OmO
+resolved for the task, `resolved_model.variant` in its task result
+(`test/fixtures/omo-tools/task.json`), on its one reply. A background result
+takes the session's level, and an agent-stop notice that of the reply it
+interrupted, as a turn can end on either. A row whose level is unknown says
+"default", as OpenCode does (`test/fixtures/mitm-v232/resource-schemas.json`).
+The adapter does not follow OmO's `thinking_level_changed` event, so a level OmO
+changes on its own shows on a live step only after a reload.
+
 When the RPC process exits during a turn, the adapter finalizes streaming text,
 reasoning, and tool parts before publishing the session error and idle status.
 This prevents cards from remaining in a running state after process exit

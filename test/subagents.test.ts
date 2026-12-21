@@ -982,6 +982,82 @@ test("missing transcript renders final response and recorded usage", (t) => {
   assert.ok(!texts(messages).includes("[task_id:"));
 });
 
+test("a child's replies carry the level OmO stamped on them, and default when its transcript records none", (t) => {
+  const { manager, parent, store } = setup(t);
+  // OmO opens a transcript with the level it starts at and stamps each finished reply with the level it was sent
+  // with (a real child file of omo-ai 5.1.111); the stamp wins where a request ran at another level.
+  const entries = transcript("child result")
+    .trim()
+    .split("\n")
+    .map((line) => JSON.parse(line) as Record<string, unknown> & { message?: Record<string, unknown> });
+  for (const entry of entries) {
+    if (entry.message?.role === "assistant") entry.message.thinkingLevel = "high";
+    if (entry.id === "u") entry.parentId = "level";
+  }
+  entries.splice(1, 0, {
+    type: "thinking_level_change",
+    id: "level",
+    parentId: null,
+    timestamp: 0,
+    thinkingLevel: "low",
+  });
+  const stamped = liveRecord(store, "st_child", "completed");
+  put(stamped.path, `${entries.map((entry) => JSON.stringify(entry)).join("\n")}\n`);
+  // A transcript from an OmO that recorded no level at all.
+  const plain = liveRecord(store, "st_plain", "completed");
+  put(plain.path, transcript("plain result", "plain-pi"));
+  start(manager, parent, { task_summary: "Stamped child" }, "stamped");
+  result(manager, parent, { task_id: "st_child", status: "completed" }, "done", true, "stamped");
+  start(manager, parent, { task_summary: "Plain child" }, "plain");
+  result(manager, parent, { task_id: "st_plain", status: "completed" }, "done", true, "plain");
+  // OpenChamber 2.x shows a child without a record model with the effort of its last reply.
+  const variants = (id: string) =>
+    (manager.messages(ocIdFor(id)) ?? []).flatMap((message) =>
+      message.info.role === "assistant" ? [toV2Message(message).model?.variant] : [],
+    );
+  assert.deepEqual(variants("st_child"), ["high", "high"]);
+  assert.deepEqual(variants("st_plain"), ["default", "default"]);
+});
+
+test("a report-only child carries the level OmO resolved for the task, or default without one", (t) => {
+  const { manager, parent } = setup(t);
+  // OmO reports the task's level in `resolved_model.variant` (task.json fixture, OmO 5.1.111 task results).
+  start(manager, parent, { task_summary: "Evicted child" }, "levelled");
+  result(
+    manager,
+    parent,
+    {
+      task_id: "st_levelled",
+      status: "completed",
+      resolved_model: { provider: "openai", model_id: "gpt", variant: "high" },
+    },
+    "done",
+    true,
+    "levelled",
+  );
+  start(manager, parent, { task_summary: "Plain child" }, "plain");
+  result(
+    manager,
+    parent,
+    { task_id: "st_plain", status: "completed", model: "anthropic/haiku" },
+    "done",
+    true,
+    "plain",
+  );
+  const listed = (id: string) =>
+    (manager.messages(ocIdFor(id)) ?? []).flatMap((message) =>
+      message.info.role === "assistant" ? [toV2Message(message).model] : [],
+    );
+  assert.deepEqual(listed("st_levelled"), [{ id: "gpt", providerID: "openai", variant: "high" }]);
+  // No level is invented for a task OmO resolved none for: like OpenCode, the reply says "default".
+  assert.deepEqual(listed("st_plain"), [{ id: "haiku", providerID: "anthropic", variant: "default" }]);
+  // The level rides on the reply, so a report keeps the reply id it has without one.
+  for (const id of ["st_levelled", "st_plain"]) {
+    const reply = (manager.messages(ocIdFor(id)) ?? []).find((message) => message.info.role === "assistant");
+    assert.equal(reply?.info.id, `msg_${ocIdFor(id)}_r1`);
+  }
+});
+
 test("nested background completion wake updates the parent card and archives the child", (t) => {
   const { manager, parent, store, state } = setup(t);
   liveRecord(store);

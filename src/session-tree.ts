@@ -531,11 +531,17 @@ export async function forkConversation(s: ManagedSession, pi: PiRpcClient, tree:
   s.pi = undefined;
   if (s.piPath && s.piSessionId) s.restored = { piPath: s.piPath, piSessionId: s.piSessionId };
   try {
-    const state = await pi.command<{ sessionId: string; sessionFile?: string }>({ type: "get_state" });
+    const state = await pi.command<{ sessionId: string; sessionFile?: string; thinkingLevel?: string }>({
+      type: "get_state",
+    });
     if (!state.success || !state.data?.sessionFile) {
       throw new SessionTreeError(state.error ?? "OmO fork did not return a session file");
     }
-    return { sessionId: state.data.sessionId, sessionFile: state.data.sessionFile };
+    return {
+      sessionId: state.data.sessionId,
+      sessionFile: state.data.sessionFile,
+      ...(state.data.thinkingLevel !== undefined ? { thinkingLevel: state.data.thinkingLevel } : {}),
+    };
   } catch (error) {
     await pi.dispose();
     throw error;

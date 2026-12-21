@@ -10,6 +10,7 @@ import { AdapterServer } from "../src/server.js";
 import { systemClock } from "../src/lifecycle.js";
 import type { OCModelRef } from "../src/types.js";
 import { compactSession } from "../src/session-commands.js";
+import { toV2Message } from "../src/v2.js";
 import { bugHarness } from "./bug-harness.js";
 
 function setup(t: TestContext) {
@@ -365,6 +366,71 @@ test("injected and compaction user messages carry the applied thinking level", {
   assert.equal(compactionVariant(), "high");
   await h.restart();
   assert.equal(compactionVariant(), "high");
+});
+
+test("replies carry the thinking level they ran at, live, in v2 and after a cold restart", {
+  timeout: 15_000,
+}, async (t) => {
+  const h = bugHarness(t);
+  const session = await h.manager.create(h.root);
+  for (const [text, variant] of [
+    ["FIRST", "low"],
+    ["SECOND", "high"],
+  ] as const)
+    await h.manager.prompt(session.id, text, { providerID: "fake", modelID: "served", variant });
+  // OpenChamber 2.x shows a reply's `model.variant` as the turn's effort, and a subagent's from its last reply.
+  const listed = () =>
+    (h.manager.messages(session.id) ?? []).flatMap((message) =>
+      message.info.role === "assistant" ? [toV2Message(message).model?.variant] : [],
+    );
+  assert.deepEqual(listed(), ["low", "high"]);
+  const started = h.frames.filter(
+    (frame) => frame.type === "session.step.started" && frame.data.sessionID === session.id,
+  );
+  assert.deepEqual(
+    started.map((frame) => (frame.data.model as { variant?: string }).variant),
+    ["low", "high"],
+  );
+  await h.restart();
+  assert.deepEqual(listed(), ["low", "high"]);
+});
+
+test("a reply takes the level OmO sent it with, once it ends and after a restart", { timeout: 15_000 }, async (t) => {
+  // OmO can send a request at another level than the selection, such as its reasoning baseline (senpi
+  // session-worker.js `reasoningBaseline ?? thinkingLevel`), and stamps the reply with the level it sent.
+  const previous = process.env.ANTECHAMBER_TEST_REPLY_LEVEL;
+  process.env.ANTECHAMBER_TEST_REPLY_LEVEL = "low";
+  t.after(() => {
+    if (previous === undefined) delete process.env.ANTECHAMBER_TEST_REPLY_LEVEL;
+    else process.env.ANTECHAMBER_TEST_REPLY_LEVEL = previous;
+  });
+  const h = bugHarness(t);
+  const session = await h.manager.create(h.root);
+  await h.manager.prompt(session.id, "BASELINE", { providerID: "fake", modelID: "served", variant: "high" });
+  const variants = () =>
+    (h.manager.messages(session.id) ?? []).flatMap((message) =>
+      message.info.role === "assistant" ? [message.info.variant] : [],
+    );
+  assert.deepEqual(variants(), ["low"]);
+  await h.restart();
+  assert.deepEqual(variants(), ["low"]);
+});
+
+test("a model switch without a level keeps the level OmO applied, for the record and the next replies", async (t) => {
+  const { directory, manager } = setup(t);
+  const session = await manager.create(directory);
+  await manager.setModel(session.id, { providerID: "fake", modelID: "mapped" });
+  const applied = (await state(manager, session.id)).thinkingLevel;
+  assert.equal(manager.get(session.id)?.thinkingLevel, applied);
+  assert.equal(manager.get(session.id)?.info.model?.variant, applied);
+});
+
+test("a fork announces its replies at the level OmO runs it at", async (t) => {
+  const { directory, manager } = setup(t);
+  const session = await manager.create(directory);
+  await manager.prompt(session.id, "BEFORE_FORK", { providerID: "fake", modelID: "fake-model", variant: "high" });
+  const child = await manager.fork(session.id);
+  assert.equal(manager.get(child.id)?.thinkingLevel, "high");
 });
 
 for (const [route, body] of [
