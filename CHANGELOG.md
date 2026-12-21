@@ -7,6 +7,8 @@ and this project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [2.1.10] - 2026-12-21
+
 ### Fixed
 
 - OpenChamber now shows the effort each reply ran at, at the end of a turn and under each subagent in the side
