@@ -76,7 +76,8 @@ export class SessionRevival {
       // Restore selection before publishing a runtime that prompts can use.
       const thinking: ThinkingState =
         state.data.thinkingLevel === undefined ? {} : { thinkingLevel: state.data.thinkingLevel };
-      await setThinkingLevel(thinking, pi, s.thinkingLevel);
+      // Startup reads: an agent that does not answer them is hung, so their timeout stops it.
+      await setThinkingLevel(thinking, pi, s.thinkingLevel, true);
       let tree = await getEntries(pi);
       const saved = s.tree.leafId;
       // Resume hooks can already be streaming on this branch. Navigating back would

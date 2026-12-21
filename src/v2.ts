@@ -670,6 +670,8 @@ export class V2EventTranslator {
         const { created, ...data } = ev.properties;
         return [this.frame(directory, ev.type, data, created)];
       }
+      case "session.moved":
+        return [this.frame(directory, ev.type, { ...ev.properties, subpath: subpathOf(directory) })];
       case "session.renamed":
       case "session.agent.selected":
       case "session.archived":

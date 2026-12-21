@@ -1,5 +1,7 @@
 import { execFile } from "node:child_process";
+import { realpathSync } from "node:fs";
 import { devNull } from "node:os";
+import { isAbsolute } from "node:path";
 import { promisify } from "node:util";
 import { errorMessage } from "./guards.js";
 
@@ -52,6 +54,23 @@ async function git(directory: string, args: string[], difference = false): Promi
     }
     throw error;
   }
+}
+
+/** A matching remote or commit is not enough: a clone is a different repository. */
+export async function worktreeDestination(source: string, target: string): Promise<string> {
+  if (!isAbsolute(target)) throw new VcsError("directory must be an absolute worktree path");
+  try {
+    const directory = realpathSync(target);
+    const [common, destination] = await Promise.all([
+      git(source, ["rev-parse", "--path-format=absolute", "--git-common-dir"]),
+      git(directory, ["rev-parse", "--path-format=absolute", "--git-common-dir", "--show-toplevel"]),
+    ]);
+    if (destination === `${common}${directory}\n`) return directory;
+  } catch (error) {
+    if (!(error instanceof Error)) throw error;
+    throw new VcsError(`Cannot resolve the Git worktrees: ${error.message}`);
+  }
+  throw new VcsError("directory must be a worktree root of the same Git repository");
 }
 
 async function optionalRef(directory: string, args: string[]): Promise<string | undefined> {

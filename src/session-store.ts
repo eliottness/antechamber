@@ -336,6 +336,11 @@ function parseSessionHeader(head: string): SessionHeader | undefined {
   return header;
 }
 
+export function sessionFileMatches(path: string, id: string, directory: string): boolean {
+  const header = parseSessionHeader(readHead(path));
+  return header?.id === id && header.cwd === directory;
+}
+
 function buildScanned(piPath: string, directory: string, header: SessionHeader): ScannedSession {
   const piSessionId = header.id as string;
   const created = typeof header.timestamp === "string" ? Date.parse(header.timestamp) : NaN;

@@ -15,6 +15,46 @@ and this project uses [Semantic Versioning](https://semver.org/).
   from its transcript or, when that is gone, from the level OmO resolved for the task. A transcript that records no
   level still shows "default".
 
+## [2.1.9] - 2026-12-21
+
+### Changed
+
+- OmO 5.1.164 (engine senpi 2026.12.19-12), up from 5.1.160.
+
+## [2.1.8] - 2026-12-19
+
+### Changed
+
+- OmO 5.1.160 (engine senpi 2026.12.19-8), up from 5.1.111.
+
+## [2.1.7] - 2026-12-18
+
+### Added
+
+- OpenChamber can now move an idle OmO session created by antechamber to another worktree of the same repository
+  or back to the main checkout. The conversation keeps its ID and history. Uncommitted changes stay in place.
+
+## [2.1.6] - 2026-12-18
+
+### Changed
+
+- The OmO Work section shows a spinner, not a red error line, while its first three refreshes in a row fail (a 404 for a
+  session antechamber does not know yet, a timeout), and retries them after 1, 2 and 4 s instead of 10 s. Only a
+  failure that persists shows the error.
+
+### Fixed
+
+- The OmO Work section keeps what you type in Data path while it refreshes, and clears the previous session's todo list
+  and Fire now button as soon as you switch sessions instead of when the new one answers.
+
+## [2.1.5] - 2026-12-17
+
+### Fixed
+
+- A model or effort change, a conversation-tree read after a steer, or a catalog or command-list refresh, that OmO leaves unanswered for a minute now fails
+  only that request. Before, antechamber stopped the agent, and with it the running turn ("its `get_state` command
+  got no reply within 1 min").
+
 ## [2.1.4] - 2026-12-14
 
 ### Changed

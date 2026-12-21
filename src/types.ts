@@ -242,6 +242,7 @@ export type OCEvent =
   | { type: "vcs.branch.updated"; properties: { branch?: string } }
   | { type: "session.created"; properties: { info: OCSession } }
   | { type: "session.updated"; properties: { info: OCSession } }
+  | { type: "session.moved"; properties: { sessionID: string; projectID: string; location: { directory: string } } }
   | { type: "session.renamed"; properties: { sessionID: string; title: string } }
   | { type: "session.agent.selected"; properties: { sessionID: string; agent: string; previous?: string } }
   | { type: "session.archived" | "session.unarchived"; properties: { sessionID: string } }

@@ -1,7 +1,7 @@
 import { getAgentName } from "./agent-name.js";
 import { errorBody, HttpError, json, RequestBodyError, withHttpPolicy } from "./http.js";
 import { debugLog } from "./misc-routes.js";
-import { archiveTimestamp, optionalRecord, optionalString } from "./request-body.js";
+import { archiveTimestamp, optionalRecord, optionalString, readDelivery } from "./request-body.js";
 import { route, sessionRoute, type SessionContext } from "./route-context.js";
 import { modelRefFromBody, numberParam, sessionDirectory, type RouteServices } from "./route-services.js";
 import type { OCSession } from "./types.js";
@@ -151,11 +151,19 @@ export const sessionCollectionRoutes = [
 ];
 
 export const sessionRoutes = [
-  ...["generate", "background", "move"].map((action) =>
+  ...["generate", "background"].map((action) =>
     sessionRoute("POST", `/${action}`, () => {
       throw new HttpError(400, "UnsupportedError", `Session ${action} is not available with OmO`);
     }),
   ),
+  sessionRoute("POST", "/move", async ({ services, managed, req, res }) => {
+    const body = await services.body(req);
+    const directory = optionalString(body, "directory");
+    if (!directory) throw new RequestBodyError(400, "directory is required");
+    readDelivery(body);
+    await services.sessions.move(managed, directory);
+    res.writeHead(204).end();
+  }),
   sessionRoute("GET", "/todo", ({ services, sessionId, res }) => {
     json(res, 200, { data: services.sessions.todos(sessionId) });
   }),

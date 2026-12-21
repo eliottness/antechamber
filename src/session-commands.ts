@@ -234,7 +234,8 @@ export function getCommands(directory: string, client?: PiRpcClient, refresh = f
     promise: (async () => {
       const pi = client ?? new PiRpcClient({ cwd: directory, args: ["--no-session"] });
       try {
-        const response = await pi.command<unknown>({ type: "get_commands" });
+        // A live session's agent may be mid-turn, and a fresh one is disposed below either way.
+        const response = await pi.probe<unknown>({ type: "get_commands" });
         if (!response.success) throw new Error(response.error ?? "OmO get_commands failed");
         return mapCommands(response.data);
       } finally {

@@ -44,6 +44,24 @@ finds no pending entry and is dropped. These are OmO Work's
 `eval_cells.list/peek/stop` and the MCP listing reads (whose own 5-second abort
 usually fires first). Before this split, OmO Work's 10-second `eval_cells.list` lost the race
 with a cold start of a large session and killed it, rejecting the user's prompt.
+The reads a live agent can receive mid-turn are probes too: the `get_state` that
+verifies a thinking level after `set_thinking_level` or `set_model` (the model
+picker), the `get_entries` tree reads after every admitted steer and before a
+steer's instruction delivery, and the
+catalog's and command list's live refreshes (`get_available_models`,
+`get_commands`). OmO classes all four `observe`
+(senpi 2026.12.16-10 `dist/modes/rpc/method-classes.d.ts`) and answers
+`get_state` synchronously from session state, so on 2026-12-17 a mock-model
+probe saw it answered 1-2 ms into a streaming turn, with and without the user's
+extensions. Even so, a real Opus turn on 2026-12-17 left one `get_state` unanswered
+for a minute, and an earlier turn did the same with `get_available_models`;
+each stopped a working turn. What OmO already applied is adopted before the
+verifying read (the resolved model), or left uncached (the thinking level), so a
+read that goes unanswered never leaves antechamber believing an older selection
+and skipping the next switch. Startup reads (create, revival's state, thinking
+level and tree reads, fork identity, the MCP inventory agent) keep the stopping
+timeout, and so does every other `get_entries` caller (fork's child read, tree
+operations, revert commit): a fresh or idle agent that does not answer is hung.
 
 These boundaries are implemented in `src/pi-rpc.ts`.
 
@@ -123,6 +141,22 @@ Shared HTTP middleware warns for handlers slower than
 `ANTECHAMBER_SLOW_REQUEST_MS` (1000 ms), reporting method, route pattern, status
 and elapsed time without query strings or path identifiers. Streaming handlers
 measure setup only. Both diagnostics go to stderr independently of debug logging.
+
+### Moving a session between worktrees
+
+OpenChamber creates or selects the target worktree. Antechamber checks the Git common directory and worktree
+root, then detaches the idle agent under the conversation and lifecycle locks. The adapter does not check out
+branches or transfer working files.
+
+In a 2026-12-18 probe with OmO 5.1.111, single-session RPC rejected `move_session`. Starting `--session` in
+the other worktree still ran `pwd` in the original directory. Starting `--mode rpc --rebind <session file>`
+there preserved the native ID and shell history and ran `pwd` in the destination. OmO's `rebindSessionFile`
+(`dist/bundle/chunks/session-worker.js`, `core/session-rebind.js`) takes its move lock and relocates the
+transcript, extension sidecars and resident blobs.
+
+Antechamber checks the new `get_state` identity, path and working directory against the relocated header
+before updating the registry and emitting `session.moved`. If the launch or save fails after relocation,
+it attempts the reverse rebind. Normal revival restores the saved conversation branch on the next turn.
 
 ### OmO session tree
 

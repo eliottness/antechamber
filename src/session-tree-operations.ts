@@ -147,7 +147,8 @@ export class SessionTreeOperations {
     if (treeOperation) this.services.cache.refreshMessageCache(s);
     else this.services.cache.ensureMessages(s);
     const admissions = s.tree.localShellTurns?.length;
-    let tree = await getEntries(pi);
+    // Outside a tree operation this runs after every admitted steer, mid-turn.
+    let tree = await getEntries(pi, undefined, !treeOperation);
     if (treeOperation && s.piPath !== undefined) {
       const disk = readSessionTree(s.piPath);
       const known = new Set(tree.entries.map((entry) => entry.id));
